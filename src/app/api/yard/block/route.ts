@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createBlock, updatePlacement, WriteRefused, writeTarget } from '@/lib/depotWrite';
+import { getSite, WriteRefused } from '@/lib/site';
 
 /**
  * Membuat dan memindahkan blok di database depot.
@@ -28,13 +28,17 @@ function fail(e: unknown) {
 }
 
 export async function GET() {
-  return NextResponse.json(writeTarget());
+  try {
+    return NextResponse.json(getSite().writeTarget());
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    return NextResponse.json(await createBlock(body));
+    return NextResponse.json(await getSite().createBlock(body));
   } catch (e) {
     return fail(e);
   }
@@ -43,7 +47,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const body = await request.json();
-    await updatePlacement(body);
+    await getSite().updatePlacement(body);
     return NextResponse.json({ ok: true });
   } catch (e) {
     return fail(e);

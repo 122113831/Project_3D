@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { readContainer } from '@/lib/depot';
+import { getSite } from '@/lib/site';
 
 /**
  * Satu kontainer menurut nomornya, lengkap dengan posisinya di lapangan.
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   const no = new URL(request.url).searchParams.get('no')?.trim().toUpperCase();
   if (!no) return NextResponse.json({ error: 'parameter no is required' }, { status: 400 });
   try {
-    const c = await readContainer(no);
+    const c = await getSite().readContainer(no);
     return NextResponse.json(c ? { found: true, container: c } : { found: false });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);

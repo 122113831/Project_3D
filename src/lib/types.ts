@@ -82,6 +82,12 @@ export type YardContainer = {
   typeCode: string;
   /** CONTAINER.ISO_CODE apa adanya (22G1, 42R1, 22U1, …). */
   isoCode: string;
+  /**
+   * Kontainer DI ATAS KAPAL (modul dermaga): posisi bay plan dari
+   * ITEM.BAY_SLOT / BAY_ROW / BAY_TIER apa adanya (bay 06, row 02, tier 84).
+   * Kosong untuk kontainer lapangan.
+   */
+  shipPos?: { vessel: string; bay: string; row: string; tier: string; hold: boolean };
 };
 
 /**
@@ -176,6 +182,11 @@ export type YardData = {
      * posisi blok TIDAK bisa disimpan: nilainya tidak akan bulat kembali.
      */
     mapTransform?: { scale: number } | null;
+    /**
+     * Jenis lokasi (SITE_TYPE di .env server) dan fiturnya. Diisi route
+     * /api/yard; klien memakai `capabilities`, bukan membandingkan `type`.
+     */
+    site?: { type: 'depot' | 'terminal'; capabilities: { berth: boolean; jobOrders: boolean } };
     /**
      * Titik tengah lapangan di koordinat dunia. Bukan selalu (0,0): lapangan
      * dari database duduk di koordinat peta yang sebenarnya supaya posisinya

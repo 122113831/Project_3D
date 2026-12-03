@@ -57,8 +57,39 @@ export const BUILTIN_LOGO: Record<string, 'maersk-star'> = { MAERSK_GP: 'maersk-
  */
 export const SIDE_LAYOUT: Record<
   string,
-  'spil-stripe' | 'tanto-stripe' | 'ctp-stripe' | 'meratus-top' | 'kline-center' | 'seaco-top' | 'seaco-reefer' | 'cmacgm-center' | 'rcl-text' | 'wanhai-text' | 'triton-vertical' | 'sitc-center' | 'samudera-flag' | 'temas-line' | 'tex-vertical' | 'kmtc-line'
+  'spil-stripe' | 'tanto-stripe' | 'ctp-stripe' | 'meratus-top' | 'kline-center' | 'seaco-top' | 'seaco-reefer' | 'cmacgm-center' | 'rcl-text' | 'wanhai-text' | 'triton-vertical' | 'sitc-center' | 'samudera-flag' | 'temas-line' | 'tex-vertical' | 'kmtc-line' | 'hamburg-sud' | 'dongfang-panel' | 'beacon-box' | 'cai-logo' | 'apl-eagle' | 'cronos-band' | 'florens-center' | 'bluesky-circle' | 'uasc-spaced' | 'ues-vertical'
 > = {
+  // HAMBURG SÜD: "HAMBURG" + bendera berkibar putih bermotif diagonal + "SÜD",
+  // huruf putih humanis di tengah badan merah-oranye; bendera juga di daun
+  // pintu kiri atas (foto asli).
+  HAMBURGSUD_GP: 'hamburg-sud',
+  // DONG FANG: panel putih tegak dekat ujung kiri berisi lumba-lumba biru di
+  // atas ombak dan huruf "DONG FANG" biru tebal bersusun tegak, di badan hijau
+  // toska (foto asli).
+  DONGFANG_GP: 'dongfang-panel',
+  // BEACON: kotak biru berbingkai kuning di kiri atas badan merah marun —
+  // mercusuar putih, sinar kuning, "BEACON" putih serif (foto asli).
+  BEACON_GP: 'beacon-box',
+  // CAI: logo "CAI" putih geometris di kiri atas badan merah-oranye, juga di
+  // daun pintu kiri (foto asli).
+  CAI_GP: 'cai-logo',
+  // APL: elang merah-oranye bersayap lebar di atas "APL" putih tebal besar di
+  // tengah badan biru navy, kotak putih kecil di kanan; versi kecil di pintu.
+  APL_GP: 'apl-eagle',
+  // CRONOS: pita biru tegak di ujung paling kiri badan merah-cokelat, kotak
+  // putih berlogo kuda laut biru di atasnya, "CRONOS" putih serif tegak.
+  CRONOS_GP: 'cronos-band',
+  // FLORENS: kotak biru berpita kuning melengkung + "FLORENS" putih serif di
+  // tengah badan merah bata (foto asli).
+  FLORENS_GP: 'florens-center',
+  // Reefer Florens: badan putih, logo sama dengan tulisan biru tua.
+  FLORENS_REEFER: 'florens-center',
+  // BLUE SKY INTERMODAL: lingkaran biru langit berhuruf "Blue Sky" + "intermodal"
+  // putih di badan dekat ujung pintu, juga di daun pintu kiri (foto asli).
+  BLUESKY_GP: 'bluesky-circle',
+  // UASC: huruf U A S C putih tebal berjarak sangat lebar di badan hijau,
+  // www.uasc.net di bawah tengah (foto asli).
+  UASC_GP: 'uasc-spaced',
   // KMTC: kotak putih berbendera biru huruf K + www.ekmtc.com di kiri atas,
   // "KMTC LINE" putih tebal lebar di tengah badan biru (foto asli). Berkas
   // logonya berhuruf hitam — tidak terbaca di badan biru.
@@ -79,6 +110,8 @@ export const SIDE_LAYOUT: Record<
   SAMUDERA_REEFER: 'samudera-flag',
   // TRITON: huruf T-R-I-T-O-N putih slab serif bersusun tegak dekat ujung kiri (foto asli).
   TRITON_GP: 'triton-vertical',
+  // UES: huruf U-E-S putih tebal miring bergaya stensil bersusun tegak dekat ujung kiri (foto asli).
+  UES_GP: 'ues-vertical',
   // WAN HAI: huruf miring berongga bergaris putih, kedua "A" merah (foto asli).
   // Berkas logonya berhuruf navy — tenggelam di badan navy.
   WANHAI_GP: 'wanhai-text',

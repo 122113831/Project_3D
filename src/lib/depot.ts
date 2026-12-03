@@ -1,6 +1,14 @@
 import oracledb from 'oracledb';
 import { PITCH, YARD } from './constants';
 import { blockedCount } from './slots';
+import { dbEnv, siteType } from './site/config';
+import { isBrokenConnection } from './dbHealth';
+import {
+  TERMINAL_BLOCK_SQL,
+  TERMINAL_CONTAINER_SQL,
+  TERMINAL_EQUIPMENT_SQL,
+  TERMINAL_GATE_SOURCE,
+} from './site/terminalSql';
 import type {
   BlockedCell,
   ContainerSize,
@@ -49,7 +57,8 @@ import type {
 oracledb.outFormat = oracledb.OUT_FORMAT_OBJECT;
 oracledb.fetchAsString = [oracledb.CLOB];
 
-const LOGGING = process.env.DEPOT_DB_LOGGING === 'true';
+// DB_* generik, cadangan DEPOT_DB_* (lihat src/lib/site/config.ts).
+const LOGGING = dbEnv('LOGGING') === 'true';
 
 /**
  * Pool disimpan di globalThis, bukan di module scope.
@@ -63,14 +72,14 @@ const globalForPool = globalThis as unknown as { depotPool?: Promise<oracledb.Po
 
 function pool(): Promise<oracledb.Pool> {
   if (!globalForPool.depotPool) {
-    const user = process.env.DEPOT_DB_USER;
-    const password = process.env.DEPOT_DB_PASS;
-    const connectString = process.env.DEPOT_DB_CONNECT_STRING;
+    const user = dbEnv('USER');
+    const password = dbEnv('PASS');
+    const connectString = dbEnv('CONNECT_STRING');
     if (!user || !password || !connectString) {
       return Promise.reject(
         new Error(
-          'Database credentials incomplete. Set DEPOT_DB_USER, DEPOT_DB_PASS, ' +
-            'and DEPOT_DB_CONNECT_STRING in .env.local',
+          'Database credentials incomplete. Set DB_USER, DB_PASS and DB_CONNECT_STRING ' +
+            '(or DEPOT_DB_USER, DEPOT_DB_PASS, DEPOT_DB_CONNECT_STRING) in .env',
         ),
       );
     }
@@ -81,9 +90,60 @@ function pool(): Promise<oracledb.Pool> {
       poolMin: 0,
       poolMax: 4,
       poolTimeout: 60,
+      // Koneksi yang menganggur > 10 detik di-ping dulu sebelum dipinjamkan;
+      // yang mati (jaringan sempat putus) dibuang, bukan diberikan.
+      poolPingInterval: 10,
+      // Probe keepalive tiap 2 menit: soket mati di sisi server terdeteksi.
+      expireTime: 2,
+    });
+    // Pool yang gagal dibuat jangan disimpan: permintaan berikut mencoba lagi.
+    globalForPool.depotPool.catch(() => {
+      globalForPool.depotPool = undefined;
     });
   }
   return globalForPool.depotPool!;
+}
+
+/**
+ * Batas waktu satu panggilan ke database. Query yang menggantung di soket mati
+ * gagal setelah ini dan koneksinya kembali ke pool — tanpa batas ini empat
+ * koneksi yang menggantung menghabiskan pool sampai server dev dimulai ulang.
+ * Query terlama (KPI) butuh beberapa detik.
+ */
+const CALL_TIMEOUT_MS = 45_000;
+
+/**
+ * Membuang pool setelah koneksinya rusak (jaringan putus): pool berikutnya
+ * dibuat baru saat diminta. Koneksi lama ditutup paksa di belakang.
+ */
+function resetPool(reason: unknown) {
+  const old = globalForPool.depotPool;
+  if (!old) return;
+  globalForPool.depotPool = undefined;
+  console.warn(`[depot] koneksi database rusak, pool dibuat ulang: ${(reason as Error)?.message ?? reason}`);
+  old.then((p) => p.close(0)).catch(() => {});
+}
+
+/** Meminjam koneksi dengan batas waktu panggilan; galat koneksi rusak membuang pool. */
+async function getGuarded(): Promise<oracledb.Connection> {
+  let c: oracledb.Connection;
+  try {
+    c = await (await pool()).getConnection();
+  } catch (e) {
+    if (isBrokenConnection(e)) resetPool(e);
+    throw e;
+  }
+  c.callTimeout = CALL_TIMEOUT_MS;
+  const exec = c.execute.bind(c) as (...a: unknown[]) => Promise<unknown>;
+  (c as unknown as { execute: (...a: unknown[]) => Promise<unknown> }).execute = async (...a: unknown[]) => {
+    try {
+      return await exec(...a);
+    } catch (e) {
+      if (isBrokenConnection(e)) resetPool(e);
+      throw e;
+    }
+  };
+  return c;
 }
 
 /**
@@ -94,14 +154,14 @@ function pool(): Promise<oracledb.Pool> {
  * seperti masalah reload yang sudah dijelaskan di atas.
  */
 export async function borrowConnection() {
-  return (await pool()).getConnection();
+  return getGuarded();
 }
 
 export const depotLogging = () => LOGGING;
 
 async function query<T>(label: string, sql: string): Promise<T[]> {
   const started = Date.now();
-  const connection = await (await pool()).getConnection();
+  const connection = await getGuarded();
   try {
     const result = await connection.execute<T>(sql);
     if (LOGGING) {
@@ -305,6 +365,15 @@ const CONTAINER_SQL = `
   ) WHERE rn = 1
     ORDER BY yard_block, yard_slot, yard_row, yard_tier`;
 
+/**
+ * SQL sesuai SITE_TYPE. Kueri terminal (site/terminalSql.ts) mengembalikan
+ * alias kolom yang SAMA, jadi semua pemetaan di bawah dipakai bersama.
+ */
+const sql = () =>
+  siteType() === 'terminal'
+    ? { block: TERMINAL_BLOCK_SQL, container: TERMINAL_CONTAINER_SQL }
+    : { block: BLOCK_SQL, container: CONTAINER_SQL };
+
 // --- tata letak -------------------------------------------------------------
 
 /**
@@ -325,6 +394,37 @@ const CONTAINER_SQL = `
  * Kalau ternyata X/Y punya satuan yang pasti, yang perlu diubah cuma fungsi
  * ini: pakai skala tetap, bukan yang diturunkan.
  */
+/**
+ * Skala peta→meter untuk blok yang tersusun dalam GRID (terminal).
+ *
+ * Tiap pasangan blok cukup terpisah di SALAH SATU sumbu: berdampingan
+ * (jarak X ≥ setengah panjang keduanya + YARD.gapX) atau bertumpuk (jarak Y ≥
+ * lebar blok atas + YARD.gapZ). Untuk satu pasangan itu berarti skala
+ * minimum = min(perlu-X, perlu-Y); skala lapangan = maksimum atas semua
+ * pasangan — angka terkecil yang membuat tidak ada dua blok bertindihan.
+ *
+ * `blocks` urut menurut Y lalu X (seperti di layout), dengan mapX = tengah
+ * blok dan mapY = tepi atasnya.
+ */
+export function pairScale(
+  blocks: readonly { mapX: number; mapY: number; length: number; width: number }[],
+): number {
+  let scale = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    for (let j = i + 1; j < blocks.length; j++) {
+      const a = blocks[i];
+      const b = blocks[j];
+      const dx = Math.abs(a.mapX - b.mapX);
+      const dy = b.mapY - a.mapY;
+      const needX = dx > 0 ? ((a.length + b.length) / 2 + YARD.gapX) / dx : Infinity;
+      const needY = dy > 0 ? (a.width + YARD.gapZ) / dy : Infinity;
+      const need = Math.min(needX, needY);
+      if (Number.isFinite(need)) scale = Math.max(scale, need);
+    }
+  }
+  return scale;
+}
+
 function layout(rows: BlockRow[]) {
   const sized = rows
     .map((r) => {
@@ -352,10 +452,16 @@ function layout(rows: BlockRow[]) {
 
   // Koordinat baru bisa dipakai kalau ada dan urutannya benar-benar menaik;
   // kalau tidak, blok ditumpuk berurutan seperti sebelumnya.
-  const usable =
-    sized.length > 1 &&
-    sized.every((b) => Number.isFinite(b.mapX) && Number.isFinite(b.mapY)) &&
-    sized.every((b, i) => i === 0 || b.mapY > sized[i - 1].mapY);
+  //
+  // Terminal menyusun blok dalam GRID (4A–4I dan 5A–5H berdampingan pada Y
+  // yang sama), jadi Y tidak selalu menaik. Koordinat tetap dipakai selama
+  // tiap blok punya titik (X, Y) sendiri; skalanya lalu dihitung per pasangan
+  // blok (lihat `pairScale`). Susunan satu kolom (depo) tetap memakai aturan
+  // lama, hasilnya identik.
+  const finite = sized.every((b) => Number.isFinite(b.mapX) && Number.isFinite(b.mapY));
+  const strictlyY = sized.every((b, i) => i === 0 || b.mapY > sized[i - 1].mapY);
+  const distinct = new Set(sized.map((b) => `${b.mapX}:${b.mapY}`)).size === sized.length;
+  const usable = sized.length > 1 && finite && (strictlyY || distinct);
 
   // Skala PETA -> METER.
   //
@@ -369,14 +475,22 @@ function layout(rows: BlockRow[]) {
   // Karena itu skala bisa dipaku lewat DEPOT_MAP_SCALE. Kalau tidak diisi,
   // skala tetap diturunkan seperti dulu dan lapangan tampil benar, tapi
   // menyimpan posisi ditolak: hasilnya tidak akan bulat kembali.
-  const pinned = Number(process.env.DEPOT_MAP_SCALE);
+  //
+  // MAP_SCALE (generik) atau DEPOT_MAP_SCALE (nama lama, depo saja): skala
+  // satu lokasi tidak berlaku di lokasi lain, jadi terminal tidak mewarisi
+  // DEPOT_MAP_SCALE dari .env depo.
+  const pinned = Number(
+    siteType() === 'terminal' ? process.env.MAP_SCALE : (process.env.MAP_SCALE ?? process.env.DEPOT_MAP_SCALE),
+  );
   const fixedScale = Number.isFinite(pinned) && pinned > 0;
 
   let scale = fixedScale ? pinned : 0;
-  if (!fixedScale && usable) {
+  if (!fixedScale && usable && strictlyY) {
     for (let i = 0; i < sized.length - 1; i++) {
       scale = Math.max(scale, (sized[i].width + YARD.gapZ) / (sized[i + 1].mapY - sized[i].mapY));
     }
+  } else if (!fixedScale && usable) {
+    scale = pairScale(sized);
   }
   const mapped = (usable || fixedScale) && scale > 0;
 
@@ -591,8 +705,8 @@ function lockedFromRowtier(blocks: YardBlock[], cells: CellRow[]) {
 export async function fetchDepotYard(): Promise<YardData> {
   const started = Date.now();
   const [blockRows, rows, cells] = await Promise.all([
-    query<BlockRow>('daftar blok', BLOCK_SQL),
-    query<DepotRow>('kontainer di slot', CONTAINER_SQL),
+    query<BlockRow>('daftar blok', sql().block),
+    query<DepotRow>('kontainer di slot', sql().container),
     query<CellRow>('sel slot', CELL_SQL),
   ]);
 
@@ -730,9 +844,37 @@ const EQUIPMENT_SQL = `(SELECT TRIM(MAX(p.kode_alat) KEEP (DENSE_RANK LAST ORDER
                   AND p.update_time >= g.gati_dt - 1/24
                   AND p.update_time <= NVL(g.gato_dt, g.gati_dt + 3)) AS kode_alat`;
 
-const GATE_COLUMNS = `TRIM(g.job_no) AS job_no, TRIM(g.ctr_no) AS ctr_no, TRIM(g.truck_no) AS truck_no,
+/**
+ * Sumber perjalanan gate sesuai SITE_TYPE: GATE_HIST (depo) atau
+ * GATE_OPERATION yang dialias ke kolom GATE_HIST (terminal).
+ */
+const gateSql = () =>
+  siteType() === 'terminal'
+    ? { source: TERMINAL_GATE_SOURCE, equipment: TERMINAL_EQUIPMENT_SQL }
+    : { source: 'gate_hist', equipment: EQUIPMENT_SQL };
+
+/** Sumber gate untuk kueri lain (KPI): tabel atau inline view berkolom GATE_HIST. */
+export const gateSource = () => gateSql().source;
+
+const gateColumns = () => `TRIM(g.job_no) AS job_no, TRIM(g.ctr_no) AS ctr_no, TRIM(g.truck_no) AS truck_no,
               TRIM(g.receiv_deliv) AS receiv_deliv, g.gati_no, g.gato_no,
-              g.gati_dt, g.stack_on_yard, g.stack_on_trk, g.gato_dt, ${EQUIPMENT_SQL}`;
+              g.gati_dt, g.stack_on_yard, g.stack_on_trk, g.gato_dt, ${gateSql().equipment}`;
+
+/**
+ * Perjalanan gate terpilih, lalu alatnya. Baris dipilih & dipotong DULU di
+ * kueri dalam, baru pencarian alat (subkueri per baris) dijalankan di kueri
+ * luar — kalau dibalik, subkueri dihitung untuk SELURUH tabel sebelum
+ * dipotong (terukur 11 dtk untuk 20 baris di GATE_OPERATION 1,46 juta baris).
+ * Hasilnya sama dengan kueri lama; hanya urutan kerjanya.
+ */
+const gateQuery = (where: string, order: 'ASC' | 'DESC', n: number) => `
+  SELECT ${gateColumns()} FROM (
+    SELECT * FROM (
+      SELECT g.* FROM ${gateSql().source} g
+       WHERE ${where}
+       ORDER BY g.gati_dt ${order})
+     WHERE ROWNUM <= ${n}) g
+   ORDER BY g.gati_dt ${order}`;
 
 const toTrip = (r: GateRow): GateTrip => {
   const iso = (d: Date | null) => (d ? d.toISOString() : null);
@@ -761,14 +903,12 @@ export async function readGateDay(day: string, limit = 500): Promise<GateTrip[]>
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Date must be in YYYY-MM-DD format.');
   const n = Math.max(1, Math.min(2000, Math.floor(limit)));
   const rows = await query<GateRow>(
-    'gate_hist hari',
-    `SELECT * FROM (
-       SELECT ${GATE_COLUMNS}
-         FROM gate_hist g
-        WHERE g.gati_dt >= TO_DATE('${day}', 'YYYY-MM-DD')
-          AND g.gati_dt <  TO_DATE('${day}', 'YYYY-MM-DD') + 1
-        ORDER BY g.gati_dt ASC)
-      WHERE ROWNUM <= ${n}`,
+    'gate hari',
+    gateQuery(
+      `g.gati_dt >= TO_DATE('${day}', 'YYYY-MM-DD') AND g.gati_dt < TO_DATE('${day}', 'YYYY-MM-DD') + 1`,
+      'ASC',
+      n,
+    ),
   );
   return rows.map(toTrip);
 }
@@ -777,13 +917,13 @@ export async function readGateDay(day: string, limit = 500): Promise<GateTrip[]>
 export async function readGateDays(limit = 30): Promise<{ day: string; trips: number }[]> {
   const n = Math.max(1, Math.min(365, Math.floor(limit)));
   const rows = await query<{ DAY: string; N: number }>(
-    'gate_hist hari aktif',
+    'gate hari aktif',
     `SELECT * FROM (
-       SELECT TO_CHAR(TRUNC(gati_dt), 'YYYY-MM-DD') AS day, COUNT(*) AS n
-         FROM gate_hist
-        WHERE gati_dt IS NOT NULL
-        GROUP BY TRUNC(gati_dt)
-        ORDER BY TRUNC(gati_dt) DESC)
+       SELECT TO_CHAR(TRUNC(g.gati_dt), 'YYYY-MM-DD') AS day, COUNT(*) AS n
+         FROM ${gateSql().source} g
+        WHERE g.gati_dt IS NOT NULL
+        GROUP BY TRUNC(g.gati_dt)
+        ORDER BY TRUNC(g.gati_dt) DESC)
       WHERE ROWNUM <= ${n}`,
   );
   return rows.map((r) => ({ day: r.DAY, trips: Number(r.N) }));
@@ -794,15 +934,7 @@ export async function readGateTrips(limit: number, openOnly = false): Promise<Ga
   // openOnly: perjalanan yang sudah gate in tapi belum gate out — truk yang
   // SEHARUSNYA sedang ada di lapangan saat peramban baru tersambung.
   const open = openOnly ? 'AND g.gato_dt IS NULL' : '';
-  const rows = await query<GateRow>(
-    'gate_hist',
-    `SELECT * FROM (
-       SELECT ${GATE_COLUMNS}
-         FROM gate_hist g
-        WHERE g.gati_dt IS NOT NULL ${open}
-        ORDER BY g.gati_dt DESC)
-      WHERE ROWNUM <= ${n}`,
-  );
+  const rows = await query<GateRow>('gate', gateQuery(`g.gati_dt IS NOT NULL ${open}`, 'DESC', n));
   return rows.map(toTrip);
 }
 
@@ -819,7 +951,7 @@ export async function readContainer(no: string): Promise<YardContainer | null> {
   if (!/^[A-Z0-9]{1,20}$/.test(clean)) return null;
   const rows = await query<DepotRow>(
     'container ' + clean,
-    `SELECT * FROM (${CONTAINER_SQL}) WHERE ctr_no = '${clean}'`,
+    `SELECT * FROM (${sql().container}) WHERE ctr_no = '${clean}'`,
   );
   const r = rows[0];
   return r ? toContainer(r, r.YARD_BLOCK?.trim() ?? '') : null;

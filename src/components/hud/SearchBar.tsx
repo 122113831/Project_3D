@@ -1,6 +1,7 @@
 'use client';
 
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { extraSuggestions, onSearchProvidersChange, searchExtra, type SearchHit } from '@/lib/searchProviders';
 import { useTraffic } from '@/store/useTraffic';
 import { useYard } from '@/store/useYard';
 import { Panel } from './ui';
@@ -30,6 +31,14 @@ export function SearchBar({ children }: { children?: ReactNode } = {}) {
   const located = useYard((s) => s.located);
   const data = useYard((s) => s.data);
   const trips = useTraffic((s) => s.trips);
+  // Hasil dari pencari tambahan (mis. kontainer di atas kapal, src/dermaga).
+  const [extra, setExtra] = useState<SearchHit | null>(null);
+  const [extraVersion, setExtraVersion] = useState(0);
+  useEffect(() => onSearchProvidersChange(() => setExtraVersion((n) => n + 1)), []);
+  const clearExtra = () => {
+    extra?.clear?.();
+    setExtra(null);
+  };
 
   const suggestions = useMemo(() => {
     const out = new Set<string>();
@@ -37,12 +46,15 @@ export function SearchBar({ children }: { children?: ReactNode } = {}) {
       if (t.truckNo) out.add(t.truckNo);
     }
     for (const b of data?.blocks ?? []) for (const c of b.containers) out.add(c.no);
+    for (const no of extraSuggestions()) out.add(no);
     return [...out].slice(0, 2000);
-  }, [data, trips]);
+    // extraVersion: isi pencari tambahan berubah (mis. data kapal dimuat).
+  }, [data, trips, extraVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = (raw: string) => {
     const q = raw.trim().toUpperCase().replace(/\s+/g, '');
     setNotFound(false);
+    clearExtra();
     if (!q) {
       select(null);
       locate(null);
@@ -68,6 +80,13 @@ export function SearchBar({ children }: { children?: ReactNode } = {}) {
       return;
     }
     locate(null);
+    // Tidak ada di lapangan: coba pencari tambahan (kontainer di kapal, dst.).
+    const ext = searchExtra(q);
+    if (ext) {
+      setExtra(ext);
+      ext.focus();
+      return;
+    }
     setNotFound(true);
   };
 
@@ -103,6 +122,7 @@ export function SearchBar({ children }: { children?: ReactNode } = {}) {
             setText('');
             setNotFound(false);
             locate(null);
+            clearExtra();
             inputRef.current?.focus();
           }}
           aria-label="Clear search"
@@ -153,6 +173,33 @@ export function SearchBar({ children }: { children?: ReactNode } = {}) {
           aria-label="Clear marker"
           className="rounded-md px-1 text-slate-400 hover:text-white"
         >
+          ✕
+        </button>
+      </Panel>
+    )}
+    {extra && !located && (
+      <Panel className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 text-[11px]">
+        <span className="h-2 w-2 animate-pulse rounded-full bg-sky-300" />
+        <span className="font-semibold tracking-wide text-sky-200">{extra.no}</span>
+        <span className="text-slate-300">{extra.where}</span>
+        <button
+          type="button"
+          onClick={() => extra.focus()}
+          title="Fly to this container again"
+          className="rounded-md border border-white/15 px-1.5 py-0.5 text-slate-200 hover:border-sky-300/60 hover:text-white"
+        >
+          Focus
+        </button>
+        {extra.details && (
+          <button
+            type="button"
+            onClick={() => extra.details?.()}
+            className="rounded-md border border-white/15 px-1.5 py-0.5 text-slate-200 hover:border-sky-300/60 hover:text-white"
+          >
+            Details
+          </button>
+        )}
+        <button type="button" onClick={clearExtra} aria-label="Clear marker" className="rounded-md px-1 text-slate-400 hover:text-white">
           ✕
         </button>
       </Panel>

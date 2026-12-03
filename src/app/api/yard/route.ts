@@ -1,17 +1,20 @@
 import { NextResponse } from 'next/server';
-import { fetchDepotYard } from '@/lib/depot';
+import { getSite, siteInfo } from '@/lib/site';
 
 /**
  * Sumber data lapangan.
  *
- * Hanya database depot (Oracle). Sumber "demo" bangkitan sudah dihapus.
+ * Database Oracle lokasi ini; jenisnya (depo / terminal) dipilih SITE_TYPE di
+ * .env — lihat src/lib/site. Sumber "demo" bangkitan sudah dihapus.
+ * `meta.site` memberi tahu klien jenis lokasi dan fiturnya.
  */
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export async function GET() {
   try {
-    return NextResponse.json(await fetchDepotYard());
+    const data = await getSite().fetchYard();
+    return NextResponse.json({ ...data, meta: { ...data.meta, site: siteInfo() } });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     console.error('[depot] gagal membaca database:', message);

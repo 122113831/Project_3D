@@ -875,7 +875,9 @@ export function Traffic() {
       <GateBarriers graph={graph} />
       <RouteTrail />
       <Suspense fallback={null}>
-        <Fleet graph={graph} find={find} blocks={data.blocks} />
+        {/* Terminal: truk gate tidak dijalankan di lapangan (siklus truk
+            terminal ada di modul dermaga, PortTraffic). */}
+        {data.meta.site?.type !== 'terminal' && <Fleet graph={graph} find={find} blocks={data.blocks} />}
       </Suspense>
     </>
   );

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PITCH } from '@/lib/constants';
 import type { YardBlock } from '@/lib/types';
+import { inputActive } from '@/lib/modelWarmup';
 
 /**
  * Registry level-of-detail per blok.
@@ -53,6 +54,9 @@ export const LOD_MAX_BLOCKS = 4;
  */
 const HYSTERESIS = 1;
 
+/** Paling banyak sekian kelompok naik ke level dekat dalam satu frame. */
+export const PROMOTE_PER_FRAME = 16;
+
 export function blockBounds(block: YardBlock): THREE.Box3 {
   return new THREE.Box3(
     new THREE.Vector3(block.originX, 0, block.originZ),
@@ -74,11 +78,31 @@ export function registerLod(entry: LodEntry) {
 const distances = new Map<string, number>();
 const ranked: string[] = [];
 
+/** Posisi kamera terakhir yang dilihat updateLod (untuk prioritas pembangunan model). */
+const lastCamera = new THREE.Vector3(Number.NaN, 0, 0);
+
+const priorities = new WeakMap<YardBlock, () => number>();
+/**
+ * Fungsi prioritas STABIL per blok untuk modelWarmup.ensureModel: jarak blok
+ * ke kamera saat dievaluasi (makin dekat makin dulu). Sebelum kamera pertama
+ * kali terlihat, semua blok setara.
+ */
+export function blockPriority(block: YardBlock): () => number {
+  let f = priorities.get(block);
+  if (!f) {
+    const bounds = blockBounds(block);
+    f = () => (Number.isNaN(lastCamera.x) ? 0 : bounds.distanceToPoint(lastCamera));
+    priorities.set(block, f);
+  }
+  return f;
+}
+
 /**
  * @returns true kalau ada blok yang berganti level — pemanggil perlu meminta
  * frame baru karena frameloop="demand".
  */
 export function updateLod(camera: THREE.Camera): boolean {
+  lastCamera.copy(camera.position);
   distances.clear();
   for (const entry of registry) {
     const d = entry.bounds.distanceToPoint(camera.position);
@@ -91,11 +115,33 @@ export function updateLod(camera: THREE.Camera): boolean {
   ranked.sort((a, b) => distances.get(a)! - distances.get(b)!);
 
   let changed = false;
+  let promoted = 0;
+  // Kamera sedang digerakkan: blok baru tidak dinaikkan ke detail dulu (tetap
+  // kotak sederhana); begitu input berhenti, yang tertunda langsung naik.
+  // `changed = true` membuat frame berikutnya diminta, jadi penundaan ini
+  // pasti dituntaskan walau frameloop "demand".
+  const hold = inputActive();
   for (const entry of registry) {
     const rank = ranked.indexOf(entry.key);
     const budget = entry.near.visible ? LOD_MAX_BLOCKS + HYSTERESIS : LOD_MAX_BLOCKS;
     const near = rank >= 0 && rank < budget;
     if (entry.near.visible === near) continue;
+    if (near && hold) {
+      changed = true;
+      continue;
+    }
+    if (near) {
+      // Kenaikan ke level dekat DICICIL. Tiap kelompok yang pertama kali
+      // tampak berarti buffer instance + VAO baru di GPU; empat blok (ratusan
+      // mesh) sekaligus dalam satu frame terukur menghentak 0,2–0,3 dtk.
+      // Sisanya naik di frame berikut (changed = true meminta frame lagi).
+      // Penurunan tidak dibatasi: itu hanya menyembunyikan.
+      if (promoted >= PROMOTE_PER_FRAME) {
+        changed = true;
+        continue;
+      }
+      promoted += 1;
+    }
     entry.near.visible = near;
     entry.far.visible = !near;
     changed = true;

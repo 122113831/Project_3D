@@ -1,5 +1,6 @@
 import oracledb from 'oracledb';
 import { borrowConnection, depotLogging } from './depot';
+import { dbEnv, siteType } from './site/config';
 import type { BlockSide } from './types';
 
 /** Kolomnya CHAR(1) tanpa constraint; apa pun selain R disimpan sebagai L. */
@@ -21,16 +22,17 @@ const side = (v: unknown): BlockSide =>
  * ikut membuka izin menulis di sana.
  */
 
-const enabled = () => process.env.DEPOT_DB_WRITE === 'true';
+// DB_* generik, cadangan DEPOT_DB_* (lihat src/lib/site/config.ts).
+const enabled = () => dbEnv('WRITE') === 'true';
 
 /** Siapa yang tercatat di CRT_BY / UPD_BY. */
-const author = () => (process.env.DEPOT_DB_WRITE_USER || 'yard3d').slice(0, 100);
+const author = () => (dbEnv('WRITE_USER') || 'yard3d').slice(0, 100);
 
 /** Tujuan penulisan, untuk ditampilkan sebelum pengguna menekan simpan. */
 export function writeTarget() {
   return {
     enabled: enabled(),
-    target: process.env.DEPOT_DB_CONNECT_STRING || '(not set)',
+    target: dbEnv('CONNECT_STRING') || '(not set)',
   };
 }
 
@@ -39,8 +41,8 @@ export class WriteRefused extends Error {}
 function assertEnabled() {
   if (!enabled()) {
     throw new WriteRefused(
-      'Database writes are disabled. Set DEPOT_DB_WRITE=true in .env to enable them ' +
-        `on the connection in use (${process.env.DEPOT_DB_CONNECT_STRING ?? '?'}).`,
+      'Database writes are disabled. Set DB_WRITE=true (or DEPOT_DB_WRITE=true) in .env to enable them ' +
+        `on the connection in use (${dbEnv('CONNECT_STRING') ?? '?'}).`,
     );
   }
 }
@@ -366,7 +368,7 @@ export async function updatePlacement(p: Placement): Promise<void> {
 // yang hanya masuk akal kalau kedua sisinya terlihat sekaligus.
 
 /** Sumber data yang dilayani satu baris tata letak. */
-export type LayoutCode = 'DEPOT' | 'DEMO';
+export type LayoutCode = 'DEPOT' | 'TERMINAL' | 'DEMO';
 
 /**
  * Batas ukuran JSON tata letak.
@@ -377,8 +379,13 @@ export type LayoutCode = 'DEPOT' | 'DEMO';
  */
 const MAX_LAYOUT_BYTES = 2 * 1024 * 1024;
 
+/**
+ * Baris tata letak: DEMO bila diminta, selain itu baris lokasi ini — DEPOT di
+ * depo, TERMINAL di terminal (SITE_TYPE). Klien selalu mengirim sumber
+ * 'depot'; lokasinya ditentukan server, bukan klien.
+ */
 export const layoutCode = (v: unknown): LayoutCode =>
-  String(v ?? '').trim().toUpperCase() === 'DEMO' ? 'DEMO' : 'DEPOT';
+  String(v ?? '').trim().toUpperCase() === 'DEMO' ? 'DEMO' : siteType() === 'terminal' ? 'TERMINAL' : 'DEPOT';
 
 export type StoredLayout = {
   code: LayoutCode;

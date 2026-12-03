@@ -580,12 +580,57 @@ export function drawSideBrand(
     drawTemas(g, length, m, liv.textColor);
     return;
   }
+  if (SIDE_LAYOUT[liv.code] === 'ues-vertical') {
+    drawUes(g, m, liv.textColor);
+    return;
+  }
   if (SIDE_LAYOUT[liv.code] === 'tex-vertical') {
     drawTex(g, length, m, liv.textColor);
     return;
   }
   if (SIDE_LAYOUT[liv.code] === 'kmtc-line') {
     drawKmtc(g, length, m, liv.textColor, liv.bodyColor);
+    return;
+  }
+  if (SIDE_LAYOUT[liv.code] === 'uasc-spaced') {
+    drawUasc(g, length, m, liv.textColor);
+    return;
+  }
+  if (SIDE_LAYOUT[liv.code] === 'bluesky-circle') {
+    // Paling kiri badan, tepat di sebelah tiang sudut, sedikit di atas tengah.
+    const r = m(is40 ? 0.5 : 0.42);
+    drawBlueSky(g, m(0.65) + r, m(BOX.height * 0.42), r);
+    return;
+  }
+  if (SIDE_LAYOUT[liv.code] === 'florens-center') {
+    drawFlorens(g, length, m, liv.textColor);
+    return;
+  }
+  if (SIDE_LAYOUT[liv.code] === 'cronos-band') {
+    drawCronos(g, length, m);
+    return;
+  }
+  if (SIDE_LAYOUT[liv.code] === 'apl-eagle') {
+    // Tengah badan: lebar logo ±2,4 m (40ft) / ±1,9 m (20ft).
+    const w = m(is40 ? 2.4 : 1.9);
+    drawAplLogo(g, m(length / 2) - w / 2 - m(0.15), m(BOX.height * 0.2), w, liv.textColor);
+    return;
+  }
+  if (SIDE_LAYOUT[liv.code] === 'cai-logo') {
+    // Paling kiri badan (±0,7 m dari tiang sudut), bagian atas — sesuai foto.
+    drawCaiLogo(g, m(0.7), m(BOX.height * 0.17), m(0.55), liv.textColor, liv.bodyColor);
+    return;
+  }
+  if (SIDE_LAYOUT[liv.code] === 'beacon-box') {
+    drawBeacon(g, length, m);
+    return;
+  }
+  if (SIDE_LAYOUT[liv.code] === 'dongfang-panel') {
+    drawDongFang(g, length, m, liv.textColor);
+    return;
+  }
+  if (SIDE_LAYOUT[liv.code] === 'hamburg-sud') {
+    drawHamburgSud(g, length, m, liv.textColor, liv.bodyColor);
     return;
   }
   if (SIDE_LAYOUT[liv.code] === 'seaco-top') {
@@ -978,7 +1023,8 @@ function drawTriton(g: CanvasRenderingContext2D, length: number, m: (v: number) 
   g.font = `700 ${h}px Rockwell, 'Roboto Slab', 'Courier New', Georgia, serif`;
   // Tinggi huruf kapital yang sebenarnya, supaya susunannya pas di tengah.
   const cap = g.measureText('T').actualBoundingBoxAscent || h * 0.72;
-  const cx = m(is40 ? 1.55 : 1.2);
+  // Dekat ujung kiri, sejajar logo TEX (drawTex, cx 0.9 m); sama untuk 20ft dan 40ft.
+  const cx = m(0.9);
   const top = m(H * 0.17) + (pitch - cap) / 2;
   // Huruf di foto lebar dan gemuk: diregangkan mendatar 25%.
   const wide = 1.25;
@@ -988,6 +1034,463 @@ function drawTriton(g: CanvasRenderingContext2D, length: number, m: (v: number) 
     g.scale(wide, 1);
     g.fillText(ch, 0, 0);
     g.restore();
+  });
+  g.restore();
+}
+
+/** Letak potongan stensil tiap huruf UES (pecahan tinggi kapital dari atas). */
+const UES_CUT: Record<string, number> = { U: 0.78, E: 0.5, S: 0.55 };
+
+/**
+ * Satu huruf UES: sans sangat tebal, miring, sedikit dirampingkan, dengan satu
+ * celah stensil miring (seperti cat semprot di foto). Digambar di kanvas
+ * sendiri supaya celahnya tidak menghapus marka lain. capTop = jarak dari
+ * atas kanvas ke puncak huruf kapital.
+ */
+function uesGlyph(ch: string, px: number, color: string) {
+  const w = Math.ceil(px * 1.1);
+  const h = Math.ceil(px * 1.05);
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const q = c.getContext('2d')!;
+  q.fillStyle = color;
+  q.textAlign = 'center';
+  q.textBaseline = 'alphabetic';
+  q.font = `900 ${px}px 'Arial Black', 'Segoe UI Black', Arial, sans-serif`;
+  const cap = q.measureText(ch).actualBoundingBoxAscent || px * 0.72;
+  const base = (h + cap) / 2;
+  // Miring 0.22 dan lebar 80%, poros di tengah tinggi huruf.
+  q.setTransform(0.8, 0, -0.22, 1, w / 2 + 0.22 * (base - cap / 2), 0);
+  q.fillText(ch, 0, base);
+  q.setTransform(1, 0, 0, 1, 0, 0);
+  q.globalCompositeOperation = 'destination-out';
+  const yc = base - cap + cap * (UES_CUT[ch] ?? 0.5);
+  const gap = px * 0.055;
+  const rise = w * 0.18;
+  q.beginPath();
+  q.moveTo(0, yc + rise - gap / 2);
+  q.lineTo(w, yc - rise - gap / 2);
+  q.lineTo(w, yc - rise + gap / 2);
+  q.lineTo(0, yc + rise + gap / 2);
+  q.closePath();
+  q.fill();
+  return { c, capTop: base - cap };
+}
+
+/**
+ * UES: huruf U-E-S putih tebal miring bergaya stensil, BERSUSUN TEGAK dekat
+ * ujung kiri dinding samping (tinggi huruf ±0,42 m, jarak 0,69 m) — foto
+ * kontainer UETU asli.
+ */
+function drawUes(g: CanvasRenderingContext2D, m: (v: number) => number, color: string) {
+  const px = m(0.59);
+  const pitch = m(0.69);
+  const top = m(0.35);
+  const cx = m(0.8);
+  ['U', 'E', 'S'].forEach((ch, i) => {
+    const { c, capTop } = uesGlyph(ch, px, color);
+    g.drawImage(c, cx - c.width / 2, top + i * pitch - capTop);
+  });
+}
+
+/**
+ * Logo UES di pintu: "UES" stensil miring mendatar, di bawahnya
+ * "International (HK) Holdings Ltd." kecil. (cx, top) = tengah & puncak
+ * huruf; s = piksel per meter pintu.
+ */
+function drawUesDoor(g: CanvasRenderingContext2D, cx: number, top: number, s: number, color: string) {
+  const px = s * 0.29;
+  const step = s * 0.2;
+  ['U', 'E', 'S'].forEach((ch, i) => {
+    const { c, capTop } = uesGlyph(ch, px, color);
+    g.drawImage(c, cx + (i - 1) * step - c.width / 2, top - capTop);
+  });
+  g.save();
+  g.fillStyle = color;
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  g.font = `italic 600 ${s * 0.055}px 'Segoe UI', Arial, sans-serif`;
+  g.fillText('International (HK) Holdings Ltd.', cx, top + s * 0.31, s * 0.66);
+  g.restore();
+}
+
+/**
+ * UASC: empat huruf U-A-S-C putih sans tebal tersebar merata dari ±20% sampai
+ * ±80% panjang dinding, sedikit di atas tengah; www.uasc.net kecil di bawah
+ * tengahnya (foto kontainer asli).
+ */
+function drawUasc(g: CanvasRenderingContext2D, length: number, m: (v: number) => number, color: string) {
+  const H = BOX.height;
+  const is40 = length > 9;
+  const px = m(is40 ? 0.62 : 0.5);
+  g.save();
+  g.fillStyle = color;
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  g.font = `700 ${px}px 'Arial Black', 'Segoe UI', Arial, sans-serif`;
+  const base = m(H * 0.56);
+  const x0 = m(length * 0.2), x1 = m(length * 0.8);
+  ['U', 'A', 'S', 'C'].forEach((ch, i) => g.fillText(ch, x0 + ((x1 - x0) * i) / 3, base));
+  g.font = `600 ${px * 0.24}px 'Segoe UI', Arial, sans-serif`;
+  g.fillText('www.uasc.net', m(length * 0.5), base + px * 0.5);
+  g.restore();
+}
+
+/**
+ * Logo Blue Sky Intermodal: lingkaran biru langit, "Blue Sky" putih (B dan S
+ * menjorok keluar lingkaran di kiri), "intermodal" kecil di bawahnya.
+ * (cx, cy) pusat, r jari-jari.
+ */
+function drawBlueSky(g: CanvasRenderingContext2D, cx: number, cy: number, r: number) {
+  g.save();
+  g.fillStyle = '#2EA3E3';
+  g.beginPath();
+  g.ellipse(cx, cy, r * 0.88, r, 0, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = '#FFFFFF';
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  g.font = `500 ${r * 0.5}px 'Segoe UI', 'Helvetica Neue', Arial, sans-serif`;
+  g.fillText('Blue Sky', cx - r * 0.12, cy + r * 0.05, r * 2.1);
+  g.font = `400 ${r * 0.24}px 'Segoe UI', Arial, sans-serif`;
+  g.fillText('intermodal', cx, cy + r * 0.4);
+  g.restore();
+}
+
+/**
+ * FLORENS: kotak biru persegi berisi dua pita kuning melengkung (huruf F
+ * bergaya), lalu "FLORENS" putih serif tebal, di tengah dinding (foto asli).
+ */
+function drawFlorens(g: CanvasRenderingContext2D, length: number, m: (v: number) => number, color: string) {
+  const H = BOX.height;
+  const is40 = length > 9;
+  const s = m(is40 ? 0.58 : 0.46); // sisi kotak (logo ±1/4 panjang badan, foto asli)
+  g.save();
+  g.textBaseline = 'alphabetic';
+  g.textAlign = 'left';
+  let px = s * 0.82;
+  const font = (p: number) => `700 ${p}px Georgia, 'Times New Roman', serif`;
+  g.font = font(px);
+  const avail = m(length - 2 * 0.6) * (is40 ? 0.45 : 0.62) - s * 1.2;
+  if (g.measureText('FLORENS').width > avail) {
+    px *= avail / g.measureText('FLORENS').width;
+    g.font = font(px);
+  }
+  const tw = g.measureText('FLORENS').width;
+  const total = s + s * 0.2 + tw;
+  const x = m(length / 2) - total / 2;
+  const y = m(H * 0.5) - s / 2;
+  // Kotak biru + pita kuning.
+  g.fillStyle = '#1F4E9C';
+  g.fillRect(x, y, s, s);
+  g.strokeStyle = '#F2C230';
+  g.lineCap = 'round';
+  g.lineWidth = s * 0.13;
+  for (const k of [0.32, 0.6]) {
+    g.beginPath();
+    g.moveTo(x + s * 0.2, y + s * (k + 0.38));
+    g.quadraticCurveTo(x + s * 0.3, y + s * (k - 0.12), x + s * 0.85, y + s * (k - 0.1));
+    g.stroke();
+  }
+  // Tulisan.
+  g.fillStyle = color;
+  g.fillText('FLORENS', x + s * 1.2, y + s * 0.5 + (g.measureText('F').actualBoundingBoxAscent || px * 0.7) / 2);
+  g.restore();
+}
+
+/**
+ * CRONOS: pita biru tegak di ujung paling kiri dinding (±0,7 m dari tiang),
+ * dari ±10% sampai ±92% tinggi. Di atasnya kotak putih berlogo kuda laut biru
+ * bergelombang, lalu C-R-O-N-O-S putih serif bersusun tegak (foto asli).
+ */
+function drawCronos(g: CanvasRenderingContext2D, length: number, m: (v: number) => number) {
+  const H = BOX.height;
+  const is40 = length > 9;
+  const w = m(is40 ? 0.55 : 0.5);
+  const x = m(0.7);
+  const top = m(H * 0.1);
+  const bottom = m(H * 0.92);
+  g.save();
+  g.fillStyle = '#2F62B8';
+  g.fillRect(x, top, w, bottom - top);
+  // Kotak putih berlogo di atas pita.
+  const bh = w * 0.62;
+  g.fillStyle = '#F4F5F3';
+  g.fillRect(x, top, w, bh);
+  g.strokeStyle = '#2F62B8';
+  g.lineWidth = Math.max(1, w * 0.035);
+  // Kuda laut bergelombang: kepala bulat + ekor melingkar, di atas garis ombak.
+  g.beginPath();
+  g.arc(x + w * 0.4, top + bh * 0.42, bh * 0.16, Math.PI * 0.9, Math.PI * 2.2);
+  g.quadraticCurveTo(x + w * 0.62, top + bh * 0.62, x + w * 0.5, top + bh * 0.76);
+  g.arc(x + w * 0.56, top + bh * 0.72, bh * 0.07, Math.PI, Math.PI * 2.4);
+  g.stroke();
+  g.beginPath();
+  for (let i = 0; i <= 10; i++) {
+    const xx = x + w * (0.12 + 0.76 * (i / 10));
+    const yy = top + bh * 0.82 + Math.sin(i * 1.3) * bh * 0.05;
+    if (i === 0) g.moveTo(xx, yy);
+    else g.lineTo(xx, yy);
+  }
+  g.stroke();
+  // Huruf CRONOS tegak.
+  g.fillStyle = '#FFFFFF';
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  const letters = ['C', 'R', 'O', 'N', 'O', 'S'];
+  const t0 = top + bh + w * 0.12;
+  const pitch = (bottom - w * 0.06 - t0) / letters.length;
+  const px = Math.min(pitch * 0.9, w * 0.72);
+  g.font = `700 ${px}px Georgia, 'Times New Roman', serif`;
+  const cap = g.measureText('C').actualBoundingBoxAscent || px * 0.72;
+  letters.forEach((ch, i) => g.fillText(ch, x + w / 2, t0 + i * pitch + (pitch - cap) / 2 + cap));
+  // Titik-titik warna kecil di kanan pita (ciri logo, foto asli).
+  for (const [k, c] of [[0, '#E6413A'], [1, '#2FA5DE'], [2, '#9BC53D']] as const) {
+    g.fillStyle = c;
+    g.fillRect(x + w + w * 0.05, top + (bottom - top) * 0.58 + k * w * 0.1, w * 0.08, w * 0.08);
+  }
+  g.restore();
+}
+
+/**
+ * Logo APL: elang merah-oranye bersayap lurus lebar (sayap bergaris bulu)
+ * dengan kepala kecil di tengah, di atas "APL" putih sangat tebal; kotak
+ * putih kecil di kanan atas L. (x, y) kiri atas, w lebar seluruh logo.
+ */
+function drawAplLogo(g: CanvasRenderingContext2D, x: number, y: number, w: number, color: string) {
+  const red = '#E8452C';
+  const eh = w * 0.21; // tinggi elang (sayap tebal seperti foto)
+  const cx = x + w * 0.46;
+  g.save();
+  g.fillStyle = red;
+  // Sayap: dua trapesium meruncing ke ujung, sedikit naik di ujung.
+  for (const s of [-1, 1]) {
+    g.beginPath();
+    g.moveTo(cx + s * w * 0.04, y + eh * 0.25);
+    g.lineTo(cx + s * w * 0.46, y + eh * 0.05);
+    g.lineTo(cx + s * w * 0.42, y + eh * 0.55);
+    g.lineTo(cx + s * w * 0.04, y + eh * 0.75);
+    g.closePath();
+    g.fill();
+  }
+  // Badan, kepala, ekor.
+  g.beginPath();
+  g.moveTo(cx - w * 0.05, y + eh * 0.2);
+  g.lineTo(cx + w * 0.05, y + eh * 0.2);
+  g.lineTo(cx + w * 0.03, y + eh * 1.0);
+  g.lineTo(cx, y + eh * 1.15);
+  g.lineTo(cx - w * 0.03, y + eh * 1.0);
+  g.closePath();
+  g.fill();
+  g.beginPath();
+  g.arc(cx, y + eh * 0.1, eh * 0.18, 0, Math.PI * 2);
+  g.fill();
+  // Garis bulu sayap (warna badan menembus).
+  g.strokeStyle = 'rgba(0,0,0,0.25)';
+  g.lineWidth = Math.max(1, eh * 0.04);
+  for (const s of [-1, 1]) for (let i = 1; i <= 4; i++) {
+    const xx = cx + s * w * (0.08 + i * 0.07);
+    g.beginPath();
+    g.moveTo(xx, y + eh * 0.2);
+    g.lineTo(xx, y + eh * 0.62);
+    g.stroke();
+  }
+  // "APL" putih sangat tebal.
+  g.fillStyle = color;
+  g.textBaseline = 'alphabetic';
+  g.textAlign = 'left';
+  let px = w * 0.42;
+  const font = (p: number) => `900 ${p}px 'Arial Black', 'Segoe UI Black', Arial, sans-serif`;
+  g.font = font(px);
+  const tw = g.measureText('APL').width;
+  if (tw > w * 0.92) {
+    px *= (w * 0.92) / tw;
+    g.font = font(px);
+  }
+  const tx = cx - g.measureText('APL').width / 2;
+  const base = y + eh * 1.3 + px * 0.78;
+  g.fillText('APL', tx, base);
+  // Kotak putih kecil di kanan atas L.
+  const lx = tx + g.measureText('APL').width;
+  g.fillRect(lx + px * 0.08, base - px * 0.66, px * 0.17, px * 0.17);
+  g.restore();
+}
+
+/**
+ * Logo CAI: huruf C, A, I putih geometris tebal. C berupa busur tebal dengan
+ * celah miring di ujung atas, A tanpa palang mendatar — kaki kirinya tebal dan
+ * miring, I batang tegak (foto kontainer CAI). Tinggi `h`, kiri atas (x, y).
+ */
+function drawCaiLogo(g: CanvasRenderingContext2D, x: number, y: number, h: number, color: string, body: string) {
+  const t = h * 0.27; // tebal goresan
+  g.save();
+  g.fillStyle = color;
+  // C: busur tebal setengah lingkaran yang dipanjangkan.
+  const r = h / 2;
+  const cx = x + r;
+  g.beginPath();
+  g.arc(cx, y + r, r, Math.PI * 0.5, Math.PI * 1.5);
+  g.lineTo(cx + r * 0.75, y);
+  g.lineTo(cx + r * 0.75, y + t);
+  g.lineTo(cx, y + t);
+  g.arc(cx, y + r, r - t, Math.PI * 1.5, Math.PI * 0.5, true);
+  g.lineTo(cx + r * 0.75, y + h - t);
+  g.lineTo(cx + r * 0.75, y + h);
+  g.closePath();
+  g.fill();
+  // A: dua kaki — kiri tebal miring, kanan tegak; tanpa palang.
+  const ax = cx + r * 0.95;
+  g.beginPath();
+  g.moveTo(ax, y + h);
+  g.lineTo(ax + h * 0.42, y);
+  g.lineTo(ax + h * 0.42 + t * 1.15, y);
+  g.lineTo(ax + t * 1.15, y + h);
+  g.closePath();
+  g.fill();
+  const rx = ax + h * 0.42 + t * 0.2;
+  g.fillRect(rx + t * 0.95, y, t, h);
+  // Potongan miring kecil di kaki kiri A (ciri logo).
+  g.strokeStyle = body;
+  g.lineWidth = Math.max(1, t * 0.18);
+  g.beginPath();
+  g.moveTo(ax + h * 0.12, y + h * 0.62);
+  g.lineTo(ax + h * 0.12 + t * 1.3, y + h * 0.62);
+  g.stroke();
+  // I: batang tegak.
+  g.fillStyle = color;
+  g.fillRect(rx + t * 2.45, y, t, h);
+  g.restore();
+}
+
+/**
+ * BEACON: kotak biru berbingkai kuning di kiri atas dinding (±0,7 m dari tiang
+ * kiri, ±0,25 m dari atas, ±1,2 × 0,6 m pada 20ft) — mercusuar putih di kiri,
+ * sinar kuning bergaris di atas, "BEACON" putih serif dengan B besar (foto asli).
+ */
+function drawBeacon(g: CanvasRenderingContext2D, length: number, m: (v: number) => number) {
+  const is40 = length > 9;
+  const w = m(is40 ? 1.45 : 1.22), h = w * 0.48;
+  const x = m(0.68), y = m(0.25);
+  g.save();
+  g.fillStyle = '#E8C33A';
+  g.fillRect(x, y, w, h);
+  const b = Math.max(1, h * 0.05);
+  g.fillStyle = '#2342A0';
+  g.fillRect(x + b, y + b, w - 2 * b, h - 2 * b);
+  // Sinar kuning: beberapa garis menyebar dari puncak mercusuar ke kanan atas.
+  const lx = x + w * 0.11, ly = y + h * 0.2;
+  g.strokeStyle = '#F2D24A';
+  for (let i = 0; i < 4; i++) {
+    g.lineWidth = Math.max(1, h * (0.05 - i * 0.008));
+    g.beginPath();
+    g.moveTo(lx + w * 0.04, ly + h * 0.02);
+    g.lineTo(x + w * 0.92, y + h * (0.14 + i * 0.07));
+    g.stroke();
+  }
+  // Mercusuar putih (badan meruncing, lentera, kubah).
+  g.fillStyle = '#FFFFFF';
+  g.beginPath();
+  g.moveTo(lx - w * 0.03, y + h * 0.86);
+  g.lineTo(lx + w * 0.03, ly + h * 0.12);
+  g.lineTo(lx + w * 0.07, ly + h * 0.12);
+  g.lineTo(lx + w * 0.13, y + h * 0.86);
+  g.closePath();
+  g.fill();
+  g.fillRect(lx + w * 0.015, ly - h * 0.02, w * 0.07, h * 0.12);
+  g.beginPath();
+  g.arc(lx + w * 0.05, ly - h * 0.02, w * 0.035, Math.PI, 0);
+  g.fill();
+  g.fillStyle = '#2342A0';
+  for (const k of [0.45, 0.65]) g.fillRect(lx + w * 0.01, y + h * k, w * 0.09, h * 0.04);
+  // "BEACON": B besar lalu EACON, serif putih.
+  g.fillStyle = '#FFFFFF';
+  g.textBaseline = 'alphabetic';
+  g.textAlign = 'left';
+  const base = y + h * 0.84;
+  g.font = `700 ${h * 0.58}px Georgia, 'Times New Roman', serif`;
+  const bx = x + w * 0.22;
+  g.fillText('B', bx, base);
+  const bw = g.measureText('B').width;
+  g.font = `700 ${h * 0.42}px Georgia, 'Times New Roman', serif`;
+  const avail = x + w * 0.95 - (bx + bw);
+  const tw = g.measureText('EACON').width;
+  g.save();
+  g.translate(bx + bw, base);
+  g.scale(Math.min(1.15, avail / tw), 1);
+  g.fillText('EACON', 0, 0);
+  g.restore();
+  g.restore();
+}
+
+/**
+ * DONG FANG: panel putih tegak dekat ujung kiri dinding (sesudah kolom kode
+ * kontainer), dari ±15% sampai ±88% tinggi dinding. Di atasnya lumba-lumba biru
+ * melompat di atas ombak dalam bingkai tipis, di bawahnya "D O N G" lalu
+ * "F A N G" — huruf biru sans tebal bersusun tegak (foto kontainer asli).
+ */
+function drawDongFang(g: CanvasRenderingContext2D, length: number, m: (v: number) => number, color: string) {
+  const H = BOX.height;
+  const is40 = length > 9;
+  const pw = m(is40 ? 0.62 : 0.55);
+  const px = m(is40 ? 1.4 : 0.95);
+  const top = m(H * 0.14);
+  const bottom = m(H * 0.9);
+  g.save();
+  g.fillStyle = '#F4F5F2';
+  g.fillRect(px, top, pw, bottom - top);
+  // Lumba-lumba di atas ombak, dalam bingkai tipis.
+  const lw = pw * 0.78, lh = lw * 0.95;
+  const lx = px + (pw - lw) / 2, ly = top + pw * 0.1;
+  g.strokeStyle = color;
+  g.lineWidth = Math.max(1, pw * 0.02);
+  g.strokeRect(lx, ly, lw, lh);
+  g.fillStyle = color;
+  // Badan lumba-lumba: busur melengkung dari kiri bawah ke kanan atas.
+  g.beginPath();
+  g.moveTo(lx + lw * 0.18, ly + lh * 0.72);
+  g.quadraticCurveTo(lx + lw * 0.3, ly + lh * 0.12, lx + lw * 0.8, ly + lh * 0.16);
+  g.lineTo(lx + lw * 0.86, ly + lh * 0.1); // moncong
+  g.lineTo(lx + lw * 0.84, ly + lh * 0.24);
+  g.quadraticCurveTo(lx + lw * 0.42, ly + lh * 0.26, lx + lw * 0.3, ly + lh * 0.7);
+  g.closePath();
+  g.fill();
+  // Sirip punggung & ekor.
+  g.beginPath();
+  g.moveTo(lx + lw * 0.48, ly + lh * 0.2);
+  g.lineTo(lx + lw * 0.56, ly + lh * 0.02);
+  g.lineTo(lx + lw * 0.6, ly + lh * 0.18);
+  g.closePath();
+  g.fill();
+  g.beginPath();
+  g.moveTo(lx + lw * 0.22, ly + lh * 0.66);
+  g.lineTo(lx + lw * 0.08, ly + lh * 0.78);
+  g.lineTo(lx + lw * 0.3, ly + lh * 0.8);
+  g.closePath();
+  g.fill();
+  // Ombak: dua garis bergelombang di bawah.
+  for (const k of [0.84, 0.93]) {
+    g.beginPath();
+    for (let i = 0; i <= 12; i++) {
+      const x = lx + lw * 0.06 + (lw * 0.88 * i) / 12;
+      const y = ly + lh * k + Math.sin(i * 1.1) * lh * 0.03;
+      if (i === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    }
+    g.stroke();
+  }
+  // Huruf DONG / FANG bersusun tegak.
+  const letters = ['D', 'O', 'N', 'G', '', 'F', 'A', 'N', 'G'];
+  const t0 = ly + lh + pw * 0.16;
+  const pitch = (bottom - pw * 0.08 - t0) / letters.length;
+  const h = Math.min(pitch * 0.9, pw * 0.62);
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  g.font = `800 ${h}px 'Arial Black', 'Segoe UI Black', Arial, sans-serif`;
+  const cap = g.measureText('D').actualBoundingBoxAscent || h * 0.72;
+  letters.forEach((ch, i) => {
+    if (!ch) return;
+    g.fillText(ch, px + pw / 2, t0 + i * pitch + (pitch - cap) / 2 + cap);
   });
   g.restore();
 }
@@ -1124,6 +1627,103 @@ function drawKmtcFlagBox(g: CanvasRenderingContext2D, bx: number, by: number, bs
 }
 
 /**
+ * Bendera Hamburg Süd: kain putih berkibar (tepi atas & bawah melengkung),
+ * dua segitiga kiri & kanan berwarna badan sehingga tersisa motif diagonal
+ * putih di atas dan bawah, dengan tiang tipis putih di kiri. (x, y) = pojok
+ * kiri atas kotak bendera, w × h ukurannya.
+ */
+function drawHsdFlag(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, body: string) {
+  const fx = (u: number) => x + u * w;
+  const fy = (v: number) => y + v * h;
+  g.save();
+  // Kain berkibar.
+  const cloth = new Path2D();
+  cloth.moveTo(fx(0.06), fy(0.04));
+  cloth.bezierCurveTo(fx(0.35), fy(-0.04), fx(0.62), fy(0.22), fx(1.0), fy(0.18));
+  cloth.lineTo(fx(0.95), fy(0.74));
+  cloth.bezierCurveTo(fx(0.6), fy(0.8), fx(0.4), fy(0.56), fx(0.12), fy(0.66));
+  cloth.closePath();
+  g.fillStyle = '#FFFFFF';
+  g.fill(cloth);
+  // Motif diagonal: segitiga kiri & kanan berwarna badan (di dalam kain).
+  g.save();
+  g.clip(cloth);
+  g.fillStyle = body;
+  const inset = 0.12;
+  g.beginPath();
+  g.moveTo(fx(0.06 + inset * 0.6), fy(0.1 + inset));
+  g.lineTo(fx(0.5), fy(0.4));
+  g.lineTo(fx(0.12 + inset * 0.6), fy(0.6 - inset * 0.4));
+  g.closePath();
+  g.fill();
+  g.beginPath();
+  g.moveTo(fx(0.98 - inset * 0.5), fy(0.24 + inset * 0.6));
+  g.lineTo(fx(0.56), fy(0.44));
+  g.lineTo(fx(0.94 - inset * 0.5), fy(0.68 - inset * 0.4));
+  g.closePath();
+  g.fill();
+  g.restore();
+  // Tiang tipis, sedikit miring seperti di logo.
+  g.strokeStyle = '#FFFFFF';
+  g.lineWidth = Math.max(1, w * 0.035);
+  g.lineCap = 'round';
+  g.beginPath();
+  g.moveTo(fx(0.06), fy(0.02));
+  g.lineTo(fx(0.3), fy(1.0));
+  g.stroke();
+  g.restore();
+}
+
+/**
+ * HAMBURG SÜD: "HAMBURG" + bendera berkibar + "SÜD" putih, huruf humanis
+ * tipis-sedang (gaya Optima), segaris di tengah badan merah-oranye — seperti
+ * kontainer aslinya. Bendera lebih tinggi dari huruf, menjulur ke atas & bawah.
+ */
+function drawHamburgSud(g: CanvasRenderingContext2D, length: number, m: (v: number) => number, color: string, body: string) {
+  const H = BOX.height;
+  const is40 = length > 9;
+  g.save();
+  g.textBaseline = 'alphabetic';
+  g.textAlign = 'left';
+  g.fillStyle = color;
+  const font = (px: number) => `500 ${px}px Optima, Candara, 'Segoe UI', 'Gill Sans', sans-serif`;
+  // Optima di foto lebar & berjarak; huruf pengganti (Candara/Segoe) lebih
+  // sempit, jadi direnggangkan mendatar supaya tulisan memenuhi ±80% dinding.
+  const wide = 1.3;
+  let h = m(is40 ? 0.62 : 0.5); // tinggi huruf kapital ≈ px * 0.72
+  const measure = () => {
+    g.font = font(h / 0.72);
+    const wA = g.measureText('HAMBURG').width * wide;
+    const wB = g.measureText('SÜD').width * wide;
+    const fw = h * 2.1; // lebar bendera
+    const gap = h * 0.1;
+    return { wA, wB, fw, gap, total: wA + gap + fw + gap + wB };
+  };
+  let M = measure();
+  const avail = m(length - 1.0) * (is40 ? 0.7 : 0.9);
+  if (M.total > avail) {
+    h *= avail / M.total;
+    M = measure();
+  }
+  const left = m(length * 0.5) - M.total / 2;
+  const base = m(H * 0.6);
+  const text = (t: string, x: number) => {
+    g.save();
+    g.translate(x, base);
+    g.scale(wide, 1);
+    g.font = font(h / 0.72);
+    g.fillStyle = color;
+    g.fillText(t, 0, 0);
+    g.restore();
+  };
+  text('HAMBURG', left);
+  const flagX = left + M.wA + M.gap;
+  drawHsdFlag(g, flagX, base - h * 1.6, M.fw, h * 2.2, body);
+  text('SÜD', flagX + M.fw + M.gap);
+  g.restore();
+}
+
+/**
  * KMTC LINE: kotak putih berisi bendera biru berkibar dengan huruf K putih dan
  * tiang di kiri, "www.ekmtc.com" kecil di bawahnya (kiri atas dinding), lalu
  * "KMTC" putih sangat tebal & lebar dengan "LINE" lebih kecil di kanannya,
@@ -1203,7 +1803,8 @@ function drawTex(g: CanvasRenderingContext2D, length: number, m: (v: number) => 
   g.textAlign = 'center';
   g.textBaseline = 'alphabetic';
   g.font = `500 ${pitch * 1.25}px Georgia, 'Times New Roman', serif`;
-  const cx = m(is40 ? 1.75 : 1.4);
+  // Paling kiri dinding, tepat di sebelah tiang sudut.
+  const cx = m(0.9);
   // Garis dasar tiap huruf: kotak huruf kecil (tinggi x) jatuh di tengah
   // pitch-nya; "t" yang lebih tinggi menjulur ke atas, seperti logonya.
   const xh = g.measureText('x').actualBoundingBoxAscent || pitch * 0.6;
@@ -1515,6 +2116,26 @@ function drawMarkings(
   if (DOOR_FLAG[liv.code] === 'kmtc') {
     const s = ds(0.42);
     drawKmtcFlagBox(g, dx(0.36), dy(0.3), s, liv.bodyColor);
+  }
+  if (DOOR_FLAG[liv.code] === 'bluesky') {
+    // Blue Sky: lingkaran di daun kiri, setinggi nomor kontainer (foto asli).
+    drawBlueSky(g, dx(0.4), dy(0.62), ds(0.2));
+  }
+  if (DOOR_FLAG[liv.code] === 'apl') {
+    // APL: elang + "APL" kecil di daun kiri atas (foto asli).
+    drawAplLogo(g, dx(0.16), dy(0.32), ds(0.5), liv.textColor);
+  }
+  if (DOOR_FLAG[liv.code] === 'cai') {
+    // CAI: logo putih kecil di daun kiri, sepertiga atas (foto asli).
+    drawCaiLogo(g, dx(0.2), dy(0.58), ds(0.22), liv.textColor, liv.bodyColor);
+  }
+  if (DOOR_FLAG[liv.code] === 'hsd') {
+    // Hamburg Süd: bendera berkibar di daun kiri atas (foto asli).
+    drawHsdFlag(g, dx(0.3), dy(0.26), ds(0.48), ds(0.5), liv.bodyColor);
+  }
+  if (DOOR_FLAG[liv.code] === 'ues') {
+    // UES: "UES" stensil miring + nama perusahaan kecil di kiri atas pintu (foto asli).
+    drawUesDoor(g, dx(0.58), dy(0.55), ds(1), liv.textColor);
   }
   const doorLogo = DOOR_LOGO[liv.code];
   if (doorLogo) {
@@ -2008,7 +2629,26 @@ function buildGeometry(L: number, q: Quality = 'yard', openTop = false): Geo {
 export type Marks = { uniform: { value: THREE.Texture }; zones: CodeZone[]; atlas: Atlas };
 
 /** Tekstur atlas marka dari kanvas. */
-export function makeMarksTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
+/**
+ * Skala tekstur atlas terhadap kanvas gambarnya. Atlas digambar di 2048–3072
+ * px supaya logo & huruf kecil rapi, tapi diunggah ke GPU pada SETENGAH
+ * resolusi: 4–5 juta piksel per atlas × ±100 atlas (livery × ukuran) yang
+ * naik ke level dekat sekaligus terukur 525 juta piksel dalam satu zoom —
+ * GPU terintegrasi macet 2–6 dtk berkali-kali (±25 dtk total) walau main
+ * thread bebas. Setengah resolusi = seperempat piksel; satu sisi kontainer
+ * masih 1024–1536 px, di atas ukurannya di layar. Nomor kontainer tidak
+ * terpengaruh (digambar shader dari tekstur glyph).
+ */
+const MARKS_TEX_SCALE = 0.5;
+
+export function makeMarksTexture(source: HTMLCanvasElement): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(source.width * MARKS_TEX_SCALE));
+  canvas.height = Math.max(1, Math.round(source.height * MARKS_TEX_SCALE));
+  const g = canvas.getContext('2d')!;
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(source, 0, 0, canvas.width, canvas.height);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   // Premultiplied: tepi huruf yang difilter bercampur ke cat, bukan ke hitam
@@ -2323,6 +2963,9 @@ export function withMarkings(mat: THREE.Material, marks: Marks, inkColor: string
   // Penanda untuk YardContainers / InspectView: geometri mesh ini perlu
   // atribut nomor kontainer (containerCode.withCodes).
   mat.userData.containerCode = true;
+  // Untuk pemanasan GPU: YardContainers mengunggah tekstur atlas ini di waktu
+  // tenang sebelum level dekat boleh tampil (uniform bersama, nilainya bisa diganti).
+  mat.userData.marksUniform = marks.uniform;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.decalMap = marks.uniform;
     shader.uniforms.glyphMap = { value: glyphTexture(NARROW) };
@@ -2414,7 +3057,7 @@ const DOOR_LOGO: Record<string, { text: string; font: string; weight: number; px
 };
 
 /** Logo bergambar di daun pintu kiri atas (KMTC: kotak bendera K, foto asli). */
-const DOOR_FLAG: Record<string, 'kmtc'> = { KMTC_GP: 'kmtc' };
+const DOOR_FLAG: Record<string, 'kmtc' | 'hsd' | 'cai' | 'apl' | 'bluesky' | 'ues'> = { KMTC_GP: 'kmtc', HAMBURGSUD_GP: 'hsd', CAI_GP: 'cai', APL_GP: 'apl', BLUESKY_GP: 'bluesky', UES_GP: 'ues' };
 
 /** Terpal PVC biru open top: satu material bersama, kusam, tidak ikut pewarnaan. */
 let tarpMat: THREE.MeshPhongMaterial | null = null;

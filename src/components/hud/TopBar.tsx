@@ -34,7 +34,11 @@ export function TopBar() {
         <div className="text-[13.5px] font-semibold tracking-tight text-slate-50">Container Yard 3D</div>
         <div className="flex items-center gap-1.5 text-[11.5px] text-slate-400">
           <span className={`h-[7px] w-[7px] rounded-full ${data ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-          {data ? `${data.blocks.length} blocks · depot data` : loading ? 'loading…' : '—'}
+          {data
+            ? `${data.blocks.length} blocks · ${data.meta.site?.type === 'terminal' ? 'terminal' : 'depot'} data`
+            : loading
+              ? 'loading…'
+              : '—'}
         </div>
       </div>
       <div role="tablist" aria-label="Mode" className="flex gap-0.5 rounded-[10px] bg-white/[0.06] p-[3px]">

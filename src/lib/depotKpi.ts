@@ -1,6 +1,8 @@
 import oracledb from 'oracledb';
 import { DWELL_ALERT_DAYS } from './constants';
-import { borrowConnection } from './depot';
+import { borrowConnection, gateSource } from './depot';
+import { siteType } from './site/config';
+import { terminalAgeSql } from './site/terminalSql';
 
 /**
  * Indikator operasional dari database depot, untuk panel KPI.
@@ -47,49 +49,56 @@ export async function readKpi(): Promise<YardKpi> {
     return r.rows ?? [];
   };
   const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+  // Sumber gate sesuai SITE_TYPE: GATE_HIST (depo) atau GATE_OPERATION
+  // beralias kolom GATE_HIST (terminal) — lihat site/terminalSql.ts.
+  const G = gateSource();
+  const terminal = siteType() === 'terminal';
   try {
     const [inside] = await q(
-      `SELECT COUNT(*) AS n FROM gate_hist WHERE gati_dt IS NOT NULL AND gato_dt IS NULL`,
+      `SELECT COUNT(*) AS n FROM ${G} WHERE gati_dt IS NOT NULL AND gato_dt IS NULL`,
     );
     const [today] = await q(
       `SELECT SUM(CASE WHEN TRUNC(gati_dt) = TRUNC(SYSDATE) THEN 1 ELSE 0 END) AS gin,
               SUM(CASE WHEN TRUNC(gato_dt) = TRUNC(SYSDATE) THEN 1 ELSE 0 END) AS gout
-         FROM gate_hist`,
+         FROM ${G}`,
     );
     // Per jam: dua kueri kecil digabung di JavaScript menurut kunci jamnya —
     // lebih sederhana daripada FULL OUTER JOIN untuk 24 baris.
     const hourIn = await q(
       `SELECT TO_CHAR(TRUNC(gati_dt,'HH24'),'YYYY-MM-DD"T"HH24') AS h, COUNT(*) AS n
-         FROM gate_hist WHERE gati_dt >= SYSDATE - 1 GROUP BY TRUNC(gati_dt,'HH24')`,
+         FROM ${G} WHERE gati_dt >= SYSDATE - 1 GROUP BY TRUNC(gati_dt,'HH24')`,
     );
     const hourOut = await q(
       `SELECT TO_CHAR(TRUNC(gato_dt,'HH24'),'YYYY-MM-DD"T"HH24') AS h, COUNT(*) AS n
-         FROM gate_hist WHERE gato_dt >= SYSDATE - 1 GROUP BY TRUNC(gato_dt,'HH24')`,
+         FROM ${G} WHERE gato_dt >= SYSDATE - 1 GROUP BY TRUNC(gato_dt,'HH24')`,
     );
     const dayIn = await q(
       `SELECT TO_CHAR(TRUNC(gati_dt),'YYYY-MM-DD') AS d, COUNT(*) AS n
-         FROM gate_hist WHERE gati_dt >= TRUNC(SYSDATE) - 6 GROUP BY TRUNC(gati_dt)`,
+         FROM ${G} WHERE gati_dt >= TRUNC(SYSDATE) - 6 GROUP BY TRUNC(gati_dt)`,
     );
     const dayOut = await q(
       `SELECT TO_CHAR(TRUNC(gato_dt),'YYYY-MM-DD') AS d, COUNT(*) AS n
-         FROM gate_hist WHERE gato_dt >= TRUNC(SYSDATE) - 6 GROUP BY TRUNC(gato_dt)`,
+         FROM ${G} WHERE gato_dt >= TRUNC(SYSDATE) - 6 GROUP BY TRUNC(gato_dt)`,
     );
     const [turn] = await q(
       `SELECT AVG((gato_dt - gati_dt) * 24 * 60) AS m
-         FROM gate_hist WHERE gati_dt >= SYSDATE - 7 AND gato_dt IS NOT NULL AND gato_dt >= gati_dt`,
+         FROM ${G} WHERE gati_dt >= SYSDATE - 7 AND gato_dt IS NOT NULL AND gato_dt >= gati_dt`,
     );
-    const [dwell] = await q(
+    // Terminal: kontainer yang sudah keluar tidak lagi ada di ITEM_ACTIVE, jadi
+    // dwell rata-rata tidak bisa dihitung dari tabel yang ada — kosong.
+    const [dwell] = terminal ? [{ D: null }] : await q(
       `SELECT AVG(deliv_date - receiv_date) AS d
          FROM container WHERE deliv_date >= SYSDATE - 30 AND receiv_date IS NOT NULL AND deliv_date >= receiv_date`,
     );
-    const [age] = await q(
+    const [age] = terminal ? await q(terminalAgeSql(DWELL_ALERT_DAYS)) : await q(
       `SELECT AVG(SYSDATE - k.receiv_date) AS d,
               SUM(CASE WHEN SYSDATE - k.receiv_date > ${DWELL_ALERT_DAYS} THEN 1 ELSE 0 END) AS late
          FROM container k
         WHERE k.receiv_date IS NOT NULL
           AND k.ctr_key IN (SELECT DISTINCT container_key FROM yard_rowtier WHERE container_key IS NOT NULL)`,
     );
-    const [jobs] = await q(
+    // Job order: hanya depo (kemampuan jobOrders).
+    const [jobs] = terminal ? [{ N: 0 }] : await q(
       `SELECT COUNT(*) AS n FROM job_order
         WHERE NVL(TRIM(complete_yn),'N') <> 'Y'
           AND (expired_date IS NULL OR expired_date >= TRUNC(SYSDATE))`,

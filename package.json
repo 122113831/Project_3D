@@ -5,6 +5,7 @@
   "description": "Visualisasi 3D container yard — puluhan ribu kontainer dalam beberapa draw call",
   "scripts": {
     "dev": "next dev",
+    "dev:terminal": "node scripts/dev-terminal.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { readLiveries } from '@/lib/depot';
+import { getSite } from '@/lib/site';
 import { FALLBACK_LIVERIES } from '@/lib/livery';
 
 /**
@@ -14,7 +14,7 @@ export const revalidate = 0;
 
 export async function GET() {
   try {
-    return NextResponse.json(await readLiveries());
+    return NextResponse.json(await getSite().readLiveries());
   } catch (e) {
     console.warn('[depot] master livery tidak terbaca, pakai bawaan:', e instanceof Error ? e.message : e);
     return NextResponse.json(FALLBACK_LIVERIES);

@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
@@ -27,6 +27,9 @@ import { colorFor, colorForLine, ctrTypeLabel, STATUS_COLOR, STATUS_LABEL } from
 import type { YardContainer } from '@/lib/types';
 import { useYard } from '@/store/useYard';
 import { nf } from './ui';
+import { genieFrame, genieOrigin, GENIE_OPEN, trackPointer, type GenieFrame } from '@/lib/genie';
+
+trackPointer();
 
 /**
  * Dialog inspeksi kontainer — pop-up di tengah layar, BUKAN layar penuh:
@@ -222,6 +225,11 @@ function Stage({ c, open }: { c: YardContainer; open: boolean }) {
     // terintegrasi. Saat tersembunyi rendernya dihentikan (frameloop never).
     <Canvas
       frameloop={open ? 'always' : 'never'}
+      // Ukur dengan offsetWidth/Height, bukan getBoundingClientRect: panel
+      // sedang di-scaleY animasi genie saat kanvas diukur, dan ukuran yang
+      // ikut terkompres itu membuat kanvas lebih pendek dari kotaknya —
+      // kontainer berputar tampak di atas, bukan di tengah.
+      resize={{ offsetSize: true }}
       dpr={[1, 1.5]}
       // powerPreference sama dengan kanvas lapangan: meminta 'low-power' di laptop
       // dua-GPU memaksa ANGLE membuka perangkat GPU kedua — getContext terukur
@@ -320,6 +328,58 @@ export function InspectView({ c, open = true }: { c: YardContainer; open?: boole
     return () => window.removeEventListener('keydown', onKey);
   }, [select, open]);
 
+  // Animasi genie: panel mengalir keluar dari titik kontainer diklik dan
+  // tersedot kembali ke sana saat ditutup (lib/genie). Selama animasi tutup
+  // berjalan layar inspeksi tetap terlihat (`closing`).
+  const panelRef = useRef<HTMLDivElement>(null);
+  const progress = useRef(0);
+  const origin = useRef<{ x: number; y: number } | null>(null);
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [closing, setClosing] = useState(false);
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    setClosing(!open);
+  }
+  const visible = open || closing;
+
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const apply = (f: GenieFrame) => {
+      el.style.transform = f.transform;
+      el.style.clipPath = f.clipPath;
+      el.style.opacity = String(f.opacity);
+    };
+    const target = open ? 1 : 0;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      progress.current = target;
+      apply(GENIE_OPEN);
+      if (!open) setClosing(false);
+      return;
+    }
+    // Ukuran & letak panel terbuka, diukur tanpa transform animasi.
+    apply(GENIE_OPEN);
+    const r = el.getBoundingClientRect();
+    if (open || !origin.current) origin.current = genieOrigin();
+    const px = origin.current.x - r.left;
+    const py = origin.current.y - r.top;
+    const from = progress.current;
+    const dur = (open ? 560 : 420) * Math.abs(target - from);
+    const t0 = performance.now();
+    let raf = 0;
+    const step = (now: number) => {
+      const k = dur > 0 ? Math.min(1, (now - t0) / dur) : 1;
+      const s = from + (target - from) * k;
+      progress.current = s;
+      apply(genieFrame(s, r.width, r.height, px, py));
+      if (k < 1) raf = requestAnimationFrame(step);
+      else if (!open) setClosing(false);
+    };
+    apply(genieFrame(from, r.width, r.height, px, py));
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
+
   // Jeda bertingkat: tiap elemen menyusul 35 ms setelah sebelumnya.
   let i = 0;
   const d = () => 0.1 + 0.035 * i++;
@@ -330,18 +390,21 @@ export function InspectView({ c, open = true }: { c: YardContainer; open?: boole
     <div
       aria-hidden={!open}
       inert={!open}
-      className={`pointer-events-auto absolute inset-0 z-40 flex items-center justify-center p-6 transition-opacity duration-200 ${
-        open ? 'opacity-100' : 'invisible pointer-events-none opacity-0'
-      }`}
-      style={{ background: 'rgb(6 10 18 / 0.55)', backdropFilter: open ? 'blur(5px)' : undefined }}
-      // Klik pada scrim — bukan pada dialognya — menutup inspeksi.
-      onClick={(e) => {
-        if (e.target === e.currentTarget) select(null);
-      }}
+      className={`absolute inset-0 z-40 flex items-center justify-center p-6 ${
+        open ? 'pointer-events-auto' : 'pointer-events-none'
+      } ${visible ? '' : 'invisible'}`}
     >
+    {/* Scrim terpisah dari panel: ia memudar sendiri, sedangkan panel tetap
+        tampak sampai animasi genie tutupnya selesai. Klik di sini menutup. */}
     <div
-      className={`hud-panel relative flex overflow-hidden rounded-2xl transition-transform duration-300 ${open ? 'scale-100' : 'scale-95'}`}
-      style={{ width: 'min(1120px, 92vw)', height: 'min(680px, 84vh)' }}
+      className={`absolute inset-0 transition-opacity duration-300 ${open ? 'opacity-100' : 'opacity-0'}`}
+      style={{ background: 'rgb(6 10 18 / 0.55)', backdropFilter: open ? 'blur(5px)' : undefined }}
+      onClick={() => select(null)}
+    />
+    <div
+      ref={panelRef}
+      className="hud-panel relative flex overflow-hidden rounded-2xl"
+      style={{ width: 'min(1120px, 92vw)', height: 'min(680px, 84vh)', transformOrigin: '0 0', willChange: 'transform, clip-path' }}
       role="dialog"
       aria-label={`Container ${c.no}`}
     >
@@ -364,12 +427,24 @@ export function InspectView({ c, open = true }: { c: YardContainer; open?: boole
           )}
         </div>
 
+        {c.shipPos && (
+          <>
+            <GroupTitle>{`Vessel position · ${c.shipPos.vessel}${c.shipPos.hold ? ' · hold' : ' · deck'}`}</GroupTitle>
+            <div className="grid grid-cols-3 gap-2">
+              <Cell label="Bay" value={c.shipPos.bay} delay={d()} />
+              <Cell label="Row" value={c.shipPos.row} delay={d()} />
+              <Cell label="Tier" value={c.shipPos.tier} delay={d()} />
+            </div>
+          </>
+        )}
         <GroupTitle>Yard position</GroupTitle>
         <div className="grid grid-cols-4 gap-2">
           <Cell label="Block" value={c.block} delay={d()} />
-          <Cell label="Bay" value={String(c.bay + 1)} delay={d()} />
-          <Cell label="Row" value={String(c.row + 1)} delay={d()} />
-          <Cell label="Tier" value={String(c.tier)} delay={d()} />
+          {/* Indeks negatif = belum punya lokasi lapangan (kontainer bongkaran
+              di kapal, src/dermaga) — tampil '—', bukan angka 0. */}
+          <Cell label="Bay" value={c.bay < 0 ? '—' : String(c.bay + 1)} delay={d()} />
+          <Cell label="Row" value={c.row < 0 ? '—' : String(c.row + 1)} delay={d()} />
+          <Cell label="Tier" value={c.tier < 1 ? '—' : String(c.tier)} delay={d()} />
         </div>
 
         <div className="grid grid-cols-1 gap-x-8">

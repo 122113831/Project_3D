@@ -1,6 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Folder build bisa dipisah lewat NEXT_DIST_DIR — dipakai `npm run dev:terminal`
+  // supaya server dev terminal (port 3001) tidak menimpa build server depo.
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   // three.js dan ekosistem R3F dikirim sebagai ESM modern; transpile agar aman
   // di semua target build.
   transpilePackages: ['three', '@react-three/fiber', '@react-three/drei'],

@@ -200,7 +200,10 @@ function Kpi() {
             <Stat label="Dwell time" value={kpi?.dwellDays != null ? `${kpi.dwellDays.toFixed(1)} days` : '—'} hint="departed, 30 days" />
             <Stat label="Yard age" value={kpi?.ageDays != null ? `${kpi.ageDays.toFixed(0)} days` : '—'} hint="current average" />
             <Stat label={`Over ${kpi?.overdueDays ?? 30} days`} value={kpi ? nf(kpi.overdue) : '—'} hint="containers" />
-            <Stat label="Open job orders" value={kpi ? nf(kpi.jobsOpen) : '—'} />
+            {/* Job order hanya ada di depo (meta.site.capabilities.jobOrders). */}
+            {data?.meta.site?.capabilities.jobOrders !== false && (
+              <Stat label="Open job orders" value={kpi ? nf(kpi.jobsOpen) : '—'} />
+            )}
             <Stat label="Containers" value={data ? nf(data.meta.totalContainers) : '—'} hint={data ? `${nf(data.meta.totalTeu)} TEU` : undefined} />
           </div>
           {kpi && (

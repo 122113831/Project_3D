@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { readKpi } from '@/lib/depotKpi';
+import { getSite } from '@/lib/site';
 
 /**
  * Indikator operasional untuk panel KPI — hanya membaca.
@@ -12,7 +12,7 @@ export const revalidate = 0;
 
 export async function GET() {
   try {
-    return NextResponse.json(await readKpi());
+    return NextResponse.json(await getSite().readKpi());
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     console.error('[depot] gagal menghitung KPI:', message);

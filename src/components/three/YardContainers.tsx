@@ -33,13 +33,13 @@ import { realisticReeferModel } from '@/lib/realisticReefer';
 import { realisticTankModel } from '@/lib/realisticTank';
 import { marksListeners } from '@/lib/realisticContainer';
 import { liveryKey, type Livery } from '@/lib/livery';
-import { ensureModel, onModelBuilt, trackCompile } from '@/lib/modelWarmup';
+import { ensureModel, idleTask, onModelBuilt, trackCompile, whenQuiet } from '@/lib/modelWarmup';
 import { useLivery } from '@/store/useLivery';
 import type { YardBlock, YardContainer } from '@/lib/types';
 import { useYard } from '@/store/useYard';
 import { useEditor } from '@/store/useEditor';
 import { useYardView } from '@/store/useYardView';
-import { blockBounds, registerLod, updateLod } from './lodRegistry';
+import { blockBounds, blockPriority, registerLod, updateLod } from './lodRegistry';
 import { registerPickable } from './pickRegistry';
 
 /**
@@ -223,6 +223,33 @@ function InstancedLayer({ block, items, part, pickable = false, ownColors = fals
   );
 }
 
+/** Tekstur yang sudah (atau sedang) diunggah ke GPU lewat pemanasan. */
+const warmed = new WeakMap<THREE.Texture, Promise<void>>();
+
+/**
+ * Unggah tekstur level dekat ke GPU satu per satu, di slot tenang (tanpa
+ * input kamera). Tanpa ini semua atlas livery blok yang naik ke level dekat
+ * diunggah dalam SATU frame saat zoom — GPU terintegrasi macet 0,2–0,9 dtk
+ * per ledakan walau main thread bebas.
+ */
+function warmTextures(gl: THREE.WebGLRenderer, parts: ModelPart[]): Promise<unknown> {
+  const jobs: Promise<void>[] = [];
+  for (const part of parts) {
+    const m = part.material as THREE.MeshPhongMaterial;
+    const marks = (m.userData.marksUniform as { value: THREE.Texture } | undefined)?.value;
+    for (const tex of [marks, m.map, m.normalMap]) {
+      if (!tex || !tex.image) continue;
+      let job = warmed.get(tex);
+      if (!job) {
+        job = idleTask(() => gl.initTexture(tex));
+        warmed.set(tex, job);
+      }
+      jobs.push(job);
+    }
+  }
+  return Promise.all(jobs);
+}
+
 type StackProps = {
   block: YardBlock;
   items: YardContainer[];
@@ -262,8 +289,17 @@ const ContainerStack = memo(function ContainerStack({ block, items, far, near, n
     // (terukur ±3,5 dtk total saat zoom tepat setelah refresh).
     let unregister: (() => void) | null = null;
     let cancelled = false;
-    trackCompile(gl.compileAsync(nearGroup, camera, scene))
+    // Ditunggu sampai BENAR-BENAR selesai. Batas tunggu (1,5 dtk) sempat
+    // dicoba supaya logo tidak tertahan program lambat, tapi blok yang naik
+    // sebelum shadernya jadi memaksa GPU menunggu saat pertama digambar —
+    // terukur jeda 1,6–4,2 dtk saat zoom. Dibatalkan.
+    // Kompilasi baru DIMULAI saat kamera diam: memulainya di tengah zoom
+    // terukur menambah jeda GPU (render ulang dari model yang baru jadi).
+    trackCompile(whenQuiet().then(() => (cancelled ? undefined : gl.compileAsync(nearGroup, camera, scene))))
       .catch(() => undefined)
+      // Tekstur level dekat diunggah satu per satu di waktu tenang, SEBELUM
+      // bloknya boleh naik ke detail (lihat warmTextures).
+      .then(() => (near ? warmTextures(gl, near) : undefined))
       .then(() => {
         if (cancelled) return;
         unregister = registerLod({ key: block.id, far: farGroup, near: nearGroup, bounds: blockBounds(block) });
@@ -398,20 +434,22 @@ function Blocks({ models, real }: { models: DetailModels | null; real: boolean }
   const [, bump] = useState(0);
   useEffect(() => onModelBuilt(() => bump((n) => n + 1)), []);
 
-  const nearFor = (g: Group): ModelPart[] | null => {
+  const nearFor = (g: Group, block: YardBlock): ModelPart[] | null => {
+    // Blok terdekat ke kamera dibangun lebih dulu (lihat modelWarmup).
+    const prio = blockPriority(block);
     if (!detail) return null;
     const variant = apaAdanya ? 'plain' : 'tint';
     if (useLiveries && g.kind === 'tank' && g.livery) {
       const liv = g.livery;
       const build = () => realisticTankModel(variant, liv);
-      return ensureModel(`tank|${variant}|${liveryKey(liv)}`, build) ? build().parts20 : null;
+      return ensureModel(`tank|${variant}|${liveryKey(liv)}`, build, prio) ? build().parts20 : null;
     }
     if (useLiveries && g.kind !== 'tank') {
       const liv = g.livery ?? undefined;
       const build = () =>
         g.kind === 'gp' ? realisticContainerModel(variant, liv, 'yard', g.openTop) : realisticReeferModel(variant, liv);
       const key = `${g.kind}|${variant}|${liv ? liveryKey(liv) : '-'}|${g.openTop}`;
-      if (!ensureModel(key, build)) return null;
+      if (!ensureModel(key, build, prio)) return null;
       const model = build();
       return g.size === 40 ? model.parts40! : model.parts20;
     }
@@ -431,7 +469,7 @@ function Blocks({ models, real }: { models: DetailModels | null; real: boolean }
                 block={block}
                 items={g.items}
                 far={far[`${g.kind}${g.size}` as keyof typeof far]}
-                near={nearFor(g)}
+                near={nearFor(g, block)}
                 nearOwnColors={realistic ? apaAdanya : pakaiWarnaAset}
                 bodyPaint={realistic ? g.livery?.bodyColor : undefined}
               />

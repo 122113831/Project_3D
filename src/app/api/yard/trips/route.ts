@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { readGateDay, readGateDays, readGateTrips } from '@/lib/depot';
+import { getSite } from '@/lib/site';
 
 /**
  * Perjalanan truk dari GATE_HIST. Hanya membaca.
@@ -16,10 +16,10 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const day = url.searchParams.get('day');
-    if (day) return NextResponse.json(await readGateDay(day));
-    if (url.searchParams.get('days') === '1') return NextResponse.json(await readGateDays(Number(url.searchParams.get('limit') ?? 30)));
+    if (day) return NextResponse.json(await getSite().readGateDay(day));
+    if (url.searchParams.get('days') === '1') return NextResponse.json(await getSite().readGateDays(Number(url.searchParams.get('limit') ?? 30)));
     const limit = Number(url.searchParams.get('limit') ?? 20);
-    return NextResponse.json(await readGateTrips(limit, url.searchParams.get('open') === '1'));
+    return NextResponse.json(await getSite().readGateTrips(limit, url.searchParams.get('open') === '1'));
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     const status = message.startsWith('Date must be') ? 400 : 503;

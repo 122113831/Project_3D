@@ -1,11 +1,5 @@
 import { NextResponse } from 'next/server';
-import {
-  LayoutConflict,
-  layoutCode,
-  readLayout,
-  WriteRefused,
-  writeLayout,
-} from '@/lib/depotWrite';
+import { getSite, LayoutConflict, WriteRefused } from '@/lib/site';
 
 /**
  * Tata letak lapangan yang dipakai bersama.
@@ -39,7 +33,7 @@ function fail(e: unknown) {
 export async function GET(request: Request) {
   try {
     const source = new URL(request.url).searchParams.get('source');
-    return NextResponse.json(await readLayout(layoutCode(source)));
+    return NextResponse.json(await getSite().readLayout(getSite().layoutCode(source)));
   } catch (e) {
     return fail(e);
   }
@@ -48,8 +42,8 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   try {
     const body = await request.json();
-    const saved = await writeLayout(
-      layoutCode(body?.source),
+    const saved = await getSite().writeLayout(
+      getSite().layoutCode(body?.source),
       // Tata letak diserialkan di sini, bukan dikirim klien sebagai string:
       // dengan begitu yang tersimpan selalu JSON yang sudah lewat parser.
       JSON.stringify(body?.layout ?? null),

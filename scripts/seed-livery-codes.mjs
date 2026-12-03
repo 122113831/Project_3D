@@ -14,12 +14,20 @@
 import fs from 'node:fs';
 import oracledb from 'oracledb';
 
-const codes = process.argv.slice(2);
+// Kode livery = semua argumen kecuali '--env <berkas>'.
+const codes = process.argv.slice(2).filter((v, i, all) => v !== '--env' && all[i - 1] !== '--env');
 if (!codes.length) throw new Error('sebutkan kode livery, mis. node scripts/seed-livery-codes.mjs SITC_GP');
-for (const line of fs.readFileSync('.env', 'utf8').split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m) process.env[m[1]] = m[2];
+// --env <berkas> (mis. .env.terminal.local) dibaca lebih dulu, lalu .env.
+// Variabel yang sudah ada tidak ditimpa; DB_* diutamakan atas DEPOT_DB_* —
+// sama dengan aplikasi (src/lib/site/config.ts).
+const envArg = process.argv.indexOf('--env');
+for (const file of [envArg > 0 ? process.argv[envArg + 1] : null, '.env'].filter(Boolean)) {
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^([A-Z_]+)=(.*)$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+  }
 }
+const dbVar = (k) => process.env['DB_' + k] || process.env['DEPOT_DB_' + k];
 const all = JSON.parse(fs.readFileSync('src/lib/livery-seed.json', 'utf8')).liveries;
 const picked = codes.map((code) => {
   const x = all.find((l) => l.code === code);
@@ -29,9 +37,9 @@ const picked = codes.map((code) => {
 });
 
 const c = await oracledb.getConnection({
-  user: process.env.DEPOT_DB_USER,
-  password: process.env.DEPOT_DB_PASS,
-  connectString: process.env.DEPOT_DB_CONNECT_STRING,
+  user: dbVar('USER'),
+  password: dbVar('PASS'),
+  connectString: dbVar('CONNECT_STRING'),
 });
 try {
   for (const x of picked) {

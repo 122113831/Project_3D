@@ -35,6 +35,146 @@ Client. Lapangan bangkitan lama tetap ada di
 itu yang dipakai untuk menguji renderer pada belasan ribu kontainer, jumlah
 yang tidak ada di database mana pun di sini.
 
+## Depo atau terminal (`SITE_TYPE`)
+
+Satu kode untuk depo dan terminal; yang membedakan hanya `.env` server:
+
+```env
+SITE_TYPE=depot          # bawaan bila kosong; terminal = SITE_TYPE=terminal
+DB_USER=...              # atau DEPOT_DB_USER (nama lama tetap dibaca)
+DB_PASS=...
+DB_CONNECT_STRING=...
+DB_WRITE=false           # saklar penulisan editor, default mati
+```
+
+Route API tidak memanggil query depo langsung, tapi `getSite()` dari
+`src/lib/site/`. Fungsi baca di `depot.ts` / `depotKpi.ts` memilih SQL menurut
+`SITE_TYPE`; SQL terminal (`site/terminalSql.ts`) mengembalikan **alias kolom
+yang sama**, jadi pemetaan, penyusun blok, aturan 40ft, kunci slot, livery,
+dan tata letak dipakai bersama tanpa disalin. Keluaran depo diverifikasi
+identik sebelum/sesudah lapisan ini.
+
+`SITE_TYPE` sengaja tidak memakai `NEXT_PUBLIC_` (itu dibakar saat build):
+klien mengetahui jenis lokasi dan fiturnya dari `meta.site` di `/api/yard`
+(`capabilities.berth`, `capabilities.jobOrders`).
+
+### Terminal
+
+| Kebutuhan | Depo | Terminal |
+|---|---|---|
+| Blok | `CORE_YARD_BLOCK` | `CORE_YARD_BLOCK` (tanpa `ROT_DEG` → sudut 0) |
+| Slot & penempat | `YARD_ROWTIER` | `YARD_ROWTIER` |
+| Data kontainer | `CONTAINER` | `ITEM_ACTIVE` (FCL/MTY → F/M, TNK → tank, `IS_REEFER`) |
+| Gate in/out | `GATE_HIST` | `GATE_OPERATION` (`JOB_TYPE` E → masuk/R, I → keluar/D; `UNDO_TIME` diabaikan) |
+| Realisasi alat | `PRODUCTION_OPERATOR_NEW` | `PRODUCTION_OPERATOR_NEW` |
+| Rencana alat | — | `CORE_ASSIGNED_PLAN_CTR` (`RTG_CODE`) |
+| Tata letak & livery | `YARD_LAYOUT` (`DEPOT`), `YARD_LIVERY[_MAP]` | tabel yang sama di skema terminal (`YARD_LAYOUT` baris `TERMINAL`) |
+
+- Blok terminal tersusun dalam grid (beberapa kolom berbagi Y); skala peta
+  dihitung per pasangan blok (`pairScale`). `DEPOT_MAP_SCALE` tidak berlaku
+  di terminal (pakai `MAP_SCALE`).
+- **Editor di terminal hanya menulis `YARD_LAYOUT`.** Membuat/mengubah ukuran/
+  menggeser blok dan mengunci slot ditolak: tabel blok terminal milik TOS
+  terminal dan strukturnya berbeda.
+- `PRODUCTION_OPERATOR_NEW` hanya berindeks `(VES_ID, CONTAINER_KEY,
+  KODE_ALAT, …)`; pencarian alat terminal selalu menyertakan `VES_ID` +
+  `CONTAINER_KEY` (tanpa itu >5 menit, dengan itu ±45 ms). `GATE_OPERATION`
+  tidak berindeks; baris gate dipotong dulu baru alatnya dicari.
+
+Dev berdampingan: `npm run dev:terminal` menjalankan mode terminal di port
+3001 dengan `.env.terminal.local` (diabaikan git; isi `SITE_TYPE=terminal`,
+`DB_USER`, `DB_PASS`, `DB_CONNECT_STRING`, `DB_WRITE`) dan folder build
+`.next-terminal`. Tabel tata letak/livery di skema lain dibuat dengan
+`node scripts/create-layout-table.mjs --env .env.terminal.local` (begitu pula
+`create-livery-tables.mjs`, `seed-livery-logos.mjs`).
+
+### Rencana vs realisasi alat
+
+Klik papan nama alat (RTG02, RS01, …) di lapangan membuka panel **Plan vs
+done** (`/api/yard/equipment?code=`). Terminal: rencana aktif dari
+`CORE_ASSIGNED_PLAN_CTR` per `RTG_CODE`, realisasi = rencana yang sudah punya
+baris `PRODUCTION_OPERATOR_NEW` oleh alat yang sama untuk kontainer yang sama
+(`ITEM_KEY` = `CONTAINER_KEY`). Depo tidak punya tabel rencana: panel
+menampilkan gerakan hari ini saja. Kode alat di tata letak harus sama dengan
+`RTG_CODE` di TOS supaya rencananya muncul.
+
+## Dermaga (`DERMAGA_ENABLED`)
+
+Dermaga, kapal yang sedang bertambat, dan crane STS digambar di sisi -Z
+lapangan. Saklarnya `DERMAGA_ENABLED=true` di `.env`; bawaannya mati, dan
+saat mati tidak ada yang digambar maupun di-poll. Contoh `.env` terminal:
+`DERMAGA_ENABLED=true` di `.env.terminal.local`, sedangkan `.env` depo tetap
+`false`.
+
+Kodenya modul terpisah agar depo dan terminal tidak tersenggol:
+
+| Bagian | Berkas |
+|---|---|
+| Data (server) | `src/dermaga/server/read.ts`, route `src/app/api/dermaga/route.ts` |
+| Geometri (murni, diuji) | `src/dermaga/lib/layout.ts`, `tests/dermagaLayout.test.ts` |
+| 3D | `src/dermaga/three/` (Sea, Quay, Vessel, StsCrane, Dermaga) |
+| Panel | `src/dermaga/hud/DermagaPanel.tsx` |
+
+Kode lapangan hanya disentuh di dua baris: `<Dermaga />` di `YardScene.tsx`
+dan `<DermagaPanel />` di `Hud.tsx`.
+
+**Data (skema terminal):**
+- **Dermaga:** `BERTH` (rentang meter).
+- **Crane STS:** `BERTH_CRANE_WA` (jangkauan tiap crane).
+- **Kapal tambat:** `VESSEL_VOYAGE` yang sudah sandar dan belum berangkat, digabung dengan `VESSEL_MASTER` untuk LOA, beam, dan draft.
+- **Profil bay:** `PROFILE_BAY`.
+- **Kontainer di kapal:** `ITEM`, DISC + status 01 (bongkaran) dan LOAD + status 56 (muatan). Rencana bongkar-muat dari `ITEM_ACTIVE`.
+
+Di depo tabel-tabel ini tidak ada. Bila saklarnya dinyalakan di sana, dermaga
+digambar tanpa kapal.
+
+**Interaksi:**
+- **Klik kapal** atau papan nama birunya → dashboard kapal (popup). Klik TUTUP PALKA hanya membuka/menutup palka itu, tidak membuka dashboard; pesannya tampil sebagai notifikasi kecil. Isi dashboard:
+  - kepala dari `VESSEL_VOYAGE` (master kapal & voyage): ID, voyage, agen, bendera, layanan, status;
+  - jadwal ETA → tiba → sandar → mulai/selesai kerja → ETD (estimasi vs aktual), jadwal closing, rute pelabuhan, booking ekspor/impor;
+  - grafik muatan per palka (dek/palka × bongkar/muat) dan status palka;
+  - bongkar dan muat (rencana vs selesai);
+  - posisi tambat, sisi sandar, LOA, beam (`est.` = diperkirakan dari profil bay bila `BEAM` kosong), draft, waktu sandar, dan ETD.
+- **Klik crane** atau papan nama `QCxx STS` → rencana vs realisasi crane (`/api/dermaga?crane=QC01`):
+  - rencana: `CORE_ASSIGNED_PLAN_CTR` dengan `CC_CODE` = crane;
+  - realisasi: `PRODUCTION_OPERATOR_NEW` oleh crane yang sama (`VES_ID` + `CONTAINER_KEY`).
+  - Crane memakai aset `public/models/sts_crane.glb` (sama dengan aset STS di editor). Rel aset berjarak 30,6 m, pas dengan rel dermaga. Troli dipisah dari rangkanya saat aset dimuat, supaya bisa berjalan di sepanjang boom.
+  - Selama crane dipilih, troli dan spreader menjalankan siklus bongkar (kapal → lajur truk).
+
+**Kapal:**
+
+- Memakai aset `public/models/container_ship.glb` (Sketchfab, 21 MB, 188 ribu segitiga) tanpa node `Containers` bawaannya.
+- Aset dirancang dengan satu kontainer 40ft per sel ruang muat (16 sel, dibatasi sekat merah). Supaya panjang kapal = LOA tanpa membuat sel lebih sempit dari 40ft, beberapa sel di badan sejajar dilipat (`lib/shipFit.ts`, diuji). Tiap pasangan bay (01/02/03, 05/06/07, …) mengisi satu sel dari haluan, jadi kontainer tidak menembus sekat. Sel paling haluan dan paling buritan tidak dipakai, karena lambungnya menyempit dan alas haluannya lebih tinggi; alas tiap sel ikut hasil ukur. Jumlah sel yang dibutuhkan dihitung dari bay kontainer dek yang ada. Lebar = beam, tinggi mengikuti lebar. Sarat dibatasi 30% tinggi lambung, karena DRAFT di master adalah sarat maksimum.
+- Tulisan "MRC" bawaan tekstur lambung diganti nama kapal dari data (tekstur kanvas per kapal).
+- Aset hanya dimuat saat dermaga aktif. Teksturnya diunggah satu per frame, dan shader dikompilasi sebelum kapal tampil.
+- Kalau berkasnya gagal dimuat, hanya kapal yang tidak digambar (`AssetBoundary`); lapangan tetap jalan.
+- Kontainer di kapal dari tabel `ITEM` (indeks `(VES_ID, CTR_INTERN_STATUS)`): bongkaran = `DISC_LOAD_TRANS_SHIFT` DISC dengan status 01, muatan = LOAD dengan status 56. Baris lain (mis. STAY) tidak digambar. Kontainer dek digambar di slot bay-row-tier aslinya dengan model realistis yang sama dengan lapangan (`DeckContainers`). Model itu memakai pembuat model, antrean bertahap `modelWarmup`, dan cache livery yang sama, ditambah nomor kontainer asli di badan. Jika kamera lebih dari ±400 m, atau model belum siap, yang digambar adalah kotak berwarna livery; kotak itu juga yang menerima klik. Kontainer palka tertutup tutup palka. Angka rencana/realisasi bongkar-muat tetap dari `ITEM_ACTIVE`.
+- Kotak cari HUD ikut mencari kontainer di kapal bila nomornya tidak ada di lapangan, lewat `src/lib/searchProviders.ts`; modul dermaga mendaftarkan pencarinya sendiri, jadi kode lapangan tidak mengimpor dermaga. Kamera terbang ke kontainernya, lalu kontainer itu diberi rangka kuning; kontainer palka menunjuk ke kapalnya.
+- **Palka:** tertutup secara bawaan. Palka terbuka OTOMATIS bila peristiwa terakhirnya di `HATCH_MOVES` adalah OPEN (`VES_ID`, `BAY_NO`, `OPEN_CLOSE`, `MOVE_TS`). Tempat tutupnya mengikuti `LAND_SHIP_CRANE`: L di dermaga, S di atas tutup palka sebelahnya di kapal. Palka juga bisa dibuka atau ditutup dengan mengklik tutupnya. Beberapa palka boleh terbuka sekaligus; membuka palka lain tidak menutup yang sudah terbuka. Palka tidak bisa dibuka selama dek bay itu masih berisi kontainer; panel kapal menjelaskan alasannya. Saat terbuka, tutup palka diangkat lalu diletakkan di dermaga dengan arah yang sama seperti di kapal, ±3 m di belakang rel darat, di luar jalur crane. Panjangnya searah dermaga lebih pendek dari jarak antar palka, jadi tutup tidak saling menimpa walau semua palka dibuka. Saat ditutup, animasinya mundur: tutup kembali ke palka, baru isinya disembunyikan. Selain itu dinding palka tampak, dan kontainer palka dari `ITEM` tampil dengan model realistis. Logikanya di `lib/hatch.ts` (diuji). Tutup palka dan air di dalam palka dibuang lewat lubang shader (`three/holes.ts`), jadi beberapa palka bisa terbuka sekaligus tanpa kompilasi ulang.
+- Klik kontainer di kapal membuka panel detail yang sama dengan kontainer lapangan (`InspectView`). Lokasinya diambil dari `ITEM.YARD_BLOCK/SLOT/ROW/TIER`, dengan aturan slot yang sama seperti lapangan; slot genap 40ft dipetakan ke slot ganjil pertamanya. Bongkaran yang belum turun ke lapangan tampil `—`.
+
+**Jalan, gate, dan siklus truk bongkar-muat:**
+
+- **Jalan dan gate adalah aset editor.** Saat editor terbuka, tombol `Generate terminal roads` membuat ubin jalan (straight/corner/tee/cross) dan satu gate ke tata letak: gate di sisi darat → jalan atas → jalan tegak di kiri-kanan tiap kolom blok (simpang T dengan lorong blok di badan jalan) → jalan bawah → penghubung ke kedua ujung dermaga. Ubinnya bisa digeser, diubah, atau dihapus seperti ubin lain, dan Undo menghapusnya. Editor menyimpan otomatis ke `YARD_LAYOUT` (LayoutSync), jadi tombol meminta konfirmasi dulu. Generatornya ada di `lib/roadTiles.ts` (diuji).
+- **Rute truk** dihitung dari graf jalan editor (`buildRoadGraph`), jadi perubahan jalan di editor langsung dipakai. Tanpa jalan dan gate di tata letak, truk dermaga tidak muncul.
+- **Dermaga satu arah, dari ujung ke ujung:** truk masuk di ujung barat, melaju di lajur bawah crane ke timur, lalu keluar di ujung timur.
+- **Truk internal (ITV)** menjalankan pekerjaan crane yang belum selesai (`CORE_ASSIGNED_PLAN_CTR` aktif tanpa `PRODUCTION_OPERATOR_NEW`, digabung `ITEM`):
+  - bongkar: kapal → STS → truk → blok → RTG;
+  - muat: blok (`ITEM.YARD_BLOCK/SLOT`) → RTG → truk → dermaga → STS.
+- **Truk luar** (gate ↔ blok) masih **simulasi**, sampai MQTT terminal tersambung.
+- **Antrean** (`lib/portCycle.ts`, diuji):
+  - ada jarak iring 21 m;
+  - truk antre di belakang truk yang sedang dilayani;
+  - satu truk per titik henti RTG/STS, yang lain menunggu di jalan lorong;
+  - truk masuk bergiliran;
+  - truk tidak putar balik di tempat: kalau tujuannya di belakang, truk maju ke simpang berikutnya lalu memutar lewat jalan.
+
+**Cara laut terlihat tanpa mengubah `Ground.tsx`:** lewat urutan render (lihat
+`src/dermaga/three/order.ts`).
+1. Air, lambung, dan dinding dermaga digambar lebih dulu.
+2. Setelah itu sebuah "tutup" tak terlihat di atas laut menulis kedalaman.
+3. Tanah lapangan di atas laut lalu kalah uji kedalaman.
+
 ## Membaca database depot
 
 Tiga tabel. `CORE_YARD_BLOCK` adalah daftar blok resmi — ukuran, nama, dan
@@ -489,6 +629,30 @@ long task terpanjang 1,6–2,5 dtk dan TBT 6–7,5 dtk, kini ≤76 ms dan TBT
   disiapkan (`isWarming`). Mengubah ukuran kanvas di masa itu memblokir
   0,3–4,3 dtk.
 
+Macet di sisi GPU (main thread bebas, jadi tidak terlihat sebagai long task —
+ukur dengan jeda antar-frame sambil menggerakkan satu elemen tiap frame). Saat
+zoom pertama, jeda frame terpanjang semula 6,7–13 dtk (±25 dtk total), kini
+≤0,22 dtk:
+
+- Tekstur atlas livery diunggah pada setengah resolusi kanvasnya
+  (`MARKS_TEX_SCALE`): semula ±100 atlas 4–5 juta piksel naik bersamaan, 525
+  juta piksel dalam satu zoom. Nomor kontainer tetap tajam (digambar shader).
+- Tekstur level dekat diunggah satu per satu di waktu tenang (`idleTask`,
+  `warmTextures`) sebelum blok boleh naik ke detail.
+- Pembangunan model dan unggahan itu ditunda selama ada input kamera
+  (scroll/drag), dan pemberitahuan render ulang digabung tiap 400 ms.
+- Kenaikan ke level dekat dicicil 16 kelompok per frame (`PROMOTE_PER_FRAME`).
+
+Logo tampil setelah refresh: semula bertahap ±17 dtk sejak data siap (satu
+model per giliran idle, giliran idle jarang datang saat lapangan merender —
+68 model berisi ±1,9 dtk kerja saja). Kini model dibangun dalam giliran ±32 ms,
+blok terdekat ke kamera lebih dulu (`blockPriority`), tekstur diunggah satu
+per frame; sebagian besar logo tampil ±2–5 dtk sejak data siap. Selama kamera
+digerakkan seluruh rantai pemanasan berhenti (model, render ulang, mulainya
+kompilasi shader, unggah tekstur, kenaikan blok ke detail — `inputActive`,
+`whenQuiet`). Dicoba lalu dibatalkan: batas tunggu kompilasi 1,5 dtk dan 3
+tekstur per frame — keduanya memunculkan kembali jeda GPU 1,6–4,2 dtk saat zoom.
+
 Saat pewarnaan nyala, cat badan mengikuti line/status dan marka tetap
 terbaca. Matikan **Kontainer realistis** di Opsi tampilan untuk kembali ke
 aset lama.
@@ -549,8 +713,30 @@ yang isinya sama dengan data awal ([livery.ts](src/lib/livery.ts)).
   tebal di tengah tabung, dan atap tank CIMC (`TANK_TOP: 'cimc'`): dua jalur
   pijakan aluminium bertekstur, grating di kedua ujung lajur tengah, dua kotak
   manhole cekung bertutup bundar berbaut, dan palang rangka melintang.
+- **E-Way Alliance** (`EWAY_TANK`, ISO tank, prefix EIAU): model yang sama
+  dengan Eagletainer (atap CIMC), tabung krem `#EEEADC`, rangka biru sedikit
+  lebih gelap `#2560B8`, logo "iTM" di tengah tabung — bola dari pita biru
+  melengkung (terang ke gelap, terbuka ke kanan) + huruf "iTM" biru tua
+  (`TANK_BRAND: 'itm'`, `drawItmLogo`). Terdaftar di master depo dan terminal.
+- **Raffles Lease** (`RAFFLES_TANK`, ISO tank, prefix RLTU): tabung putih,
+  rangka kuning `#F2C318`, logo lingkaran merah "rL" + "RAFFLES" putih di
+  badan kiri atas dan di tengah kepala tank kedua ujung (`TANK_BRAND:
+  'raffles'`, `drawRafflesLogo`). Terdaftar di master depo dan terminal.
+  Sejak ini kepala tank -X memakai marka yang sama dengan +X (dicerminkan),
+  jadi semua tank bernomor & bermerek di kedua ujung.
+- **Falcon Lease** (`FALCON_TANK`, ISO tank, prefix FLNU): tabung abu terang,
+  rangka biru tua `#1F2B57`, burung falcon (badan biru tua, sayap oranye) +
+  "falcon" biru tua + "lease" oranye + "A Sasser Family Company" di badan kiri
+  (blok teks kiri bawah dihilangkan), logo kecil di tengah-bawah kedua kepala
+  (`TANK_BRAND: 'falcon'`, `drawFalconLogo`). Terdaftar di master depo dan terminal.
+- **Hamburg Süd** (`HAMBURGSUD_GP`, prefix SUDU): badan merah-oranye
+  `#C9472B`, "HAMBURG" + bendera berkibar putih bermotif diagonal + "SÜD"
+  putih humanis direnggangkan mendatar di tengah dinding (`hamburg-sud`),
+  bendera yang sama di daun pintu kiri atas (`DOOR_FLAG: 'hsd'`). Terdaftar di
+  master depo dan terminal.
 - **Menambah merek tanpa menimpa master**: `node scripts/seed-livery-codes.mjs
-  KODE…` hanya menulis livery yang disebut beserta aturan prefixnya.
+  KODE…` hanya menulis livery yang disebut beserta aturan prefixnya. Untuk
+  database lain tambahkan `--env <berkas>`, mis. `--env .env.terminal.local`.
 - **SITC** (`SITC_GP`): badan biru, "SITC" putih tebal miring bergaris tepi
   biru tua di tengah (`sitc-center`).
 - **Samudera** (`SAMUDERA_GP`, juga reefer): badan kuning, bendera merah-putih

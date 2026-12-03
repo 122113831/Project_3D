@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { equipmentLabels, equipmentName, hasEquipmentCode } from '../src/lib/equipmentNames';
+import { applyAreaCodes, equipmentLabels, equipmentName, hasEquipmentCode, type EquipmentLabel } from '../src/lib/equipmentNames';
 import type { LayoutEquipment } from '../src/lib/layout';
 
 const items: LayoutEquipment[] = [
@@ -40,5 +40,44 @@ describe('nama alat', () => {
     expect(hasEquipmentCode('reachStacker')).toBe(true);
     expect(hasEquipmentCode('lamp')).toBe(false);
     expect(hasEquipmentCode('warehouse')).toBe(false);
+  });
+});
+
+describe('applyAreaCodes (CORE_ASSIGNED_RTG_AREA → kode RTG di 3D)', () => {
+  // Blok 5A: 20 slot × 6 row, tanpa rotasi, sudut di (0, 0). Panjang 128 m, lebar 17,4 m.
+  const blocks = [
+    { id: '5A', originX: 0, originZ: 0, slots: 20, rows: 6, rot: 0 },
+    { id: '4A', originX: 0, originZ: 60, slots: 20, rows: 6, rot: 0 },
+  ];
+  const rtg = (key: string, x: number, z: number): EquipmentLabel => ({ key, name: key.toUpperCase(), type: 'RTG', group: 'rtg', x, y: 20, z });
+
+  it('names the RTG standing on a block after the block assignment', () => {
+    const out = applyAreaCodes([rtg('a', 40, 11)], blocks, [{ code: 'RTG22', block: '5A', from: 1, to: 19 }]);
+    expect(out[0]).toMatchObject({ name: 'RTG22', assigned: true, area: '5A · slot 1–19' });
+  });
+
+  it('pairs several RTGs on one block with the areas in slot order', () => {
+    const out = applyAreaCodes([rtg('b', 100, 11), rtg('a', 20, 11)], blocks, [
+      { code: 'RTG29', block: '5A', from: 31, to: 53 },
+      { code: 'RTG30', block: '5A', from: 1, to: 29 },
+    ]);
+    expect(out.map((l) => l.name)).toEqual(['RTG29', 'RTG30']);
+  });
+
+  it('keeps an RTG on an unassigned block but marks it unassigned', () => {
+    const out = applyAreaCodes([rtg('a', 40, 71)], blocks, [{ code: 'RTG22', block: '5A', from: 1, to: 19 }]);
+    expect(out[0]).toMatchObject({ name: 'A', assigned: false });
+  });
+
+  it('ignores reach-stacker areas when naming RTGs, and leaves other equipment alone', () => {
+    const truck: EquipmentLabel = { key: 't', name: 'TRK01', type: 'Truck', group: 'other', x: 40, y: 3, z: 11 };
+    const out = applyAreaCodes([rtg('a', 40, 11), truck], blocks, [{ code: 'RS01', block: '5A', from: 1, to: 23 }]);
+    expect(out[0]).toMatchObject({ name: 'A', assigned: false });
+    expect(out[1]).toEqual(truck);
+  });
+
+  it('marks a reach stacker whose code has an area as assigned', () => {
+    const rs: EquipmentLabel = { key: 'rs', name: 'RS01', type: 'Reach stacker', group: 'rs', x: 500, y: 8, z: 500 };
+    expect(applyAreaCodes([rs], blocks, [{ code: 'RS01', block: '5A', from: 1, to: 23 }])[0]).toMatchObject({ assigned: true, area: '5A · slot 1–23' });
   });
 });

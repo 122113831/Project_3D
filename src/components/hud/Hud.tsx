@@ -8,6 +8,9 @@ import { useYard } from '@/store/useYard';
 import { Dock } from './Dock';
 import { DockPanel } from './DockPanel';
 import { EditorPanel } from './EditorPanel';
+import { EquipmentWorkPanel } from './EquipmentWorkPanel';
+import { DermagaPanel } from '@/dermaga/hud/DermagaPanel';
+import { RoadGenerator } from '@/dermaga/hud/RoadGenerator';
 import { EditorPalette } from './EditorPalette';
 import { InspectView } from './InspectView';
 import { KioskView } from './KioskView';
@@ -109,7 +112,11 @@ export function Hud() {
         {/* Panel dari dok sendiri yang menggulir, bukan kolom ini: kolomnya
             pointer-events-none, jadi roda tetikus dan bilah gulirnya harus ada
             di kartu yang menerima pointer. */}
-        <div className="flex max-h-full min-h-0 flex-col gap-3">{!editing && <DockPanel />}</div>
+        <div className="flex max-h-full min-h-0 flex-col gap-3">
+          {!editing && <DockPanel />}
+          {!editing && <EquipmentWorkPanel />}
+          {!editing && <DermagaPanel />}
+        </div>
         {/* Kolom kanan setinggi ruang yang ada: peta mini selalu di dasar dan
             selalu terlihat; editor dan indikator menggulir sendiri di sisa
             ruangnya, bukan mendorong peta mini keluar layar. */}
@@ -136,6 +143,8 @@ export function Hud() {
       {inspectC && !editing && <InspectView c={inspectC} open={inspecting} />}
       <CommandPalette />
       <EditorPalette />
+      {/* Modul dermaga: tombol jalan terminal (aset editor), hanya saat editor terbuka. */}
+      <RoadGenerator />
       <NewBlockDialog />
     </div>
   );

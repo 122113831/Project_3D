@@ -8,6 +8,7 @@ import { useYard } from '@/store/useYard';
 import { BlockLabels } from './three/BlockLabels';
 import { EditorTools } from './three/EditorTools';
 import { CameraRig } from './three/CameraRig';
+import { RecordHooks } from './three/RecordHooks';
 import { PanelViewOffset } from './three/PanelViewOffset';
 import { Equipment } from './three/Equipment';
 import { Ground } from './three/Ground';
@@ -19,12 +20,15 @@ import { Selection } from './three/Selection';
 import { AlertMarkers } from './three/AlertMarkers';
 import { BlockInfo } from './three/BlockInfo';
 import { EquipmentLabels } from './three/EquipmentLabels';
+import { EquipmentPeek } from './three/EquipmentPeek';
 import { RtgWorks } from './three/RtgWorks';
 import { RsWorks } from './three/RsWorks';
 import { SlotGrid } from './three/SlotGrid';
 import { Traffic } from './three/Traffic';
 import { YardContainers } from './three/YardContainers';
 import { ReeferRacks } from './three/ReeferRacks';
+// Modul dermaga terpisah (src/dermaga); tidak menggambar apa pun bila DERMAGA_ENABLED mati.
+import { Dermaga } from '@/dermaga/three/Dermaga';
 
 /**
  * Mengganti status shadow saat runtime butuh kompilasi ulang shader material.
@@ -104,15 +108,18 @@ export default function YardScene() {
       <PerfProbe />
       <Picking />
       <CameraRig />
+      <RecordHooks />
       {/* Gambar kamera bergeser saat panel kiri dok terbuka. */}
       <PanelViewOffset />
 
       <Lighting />
       <Ground />
+      <Dermaga />
       <BlockLabels />
       {/* Papan kapasitas tiap blok: persen terisi dan sisa box. */}
       <BlockInfo />
       <EquipmentLabels />
+      <EquipmentPeek />
       <YardContainers />
       {/* Rak listrik reefer di blok khusus reefer (tab Block di editor). */}
       <ReeferRacks />

@@ -19,11 +19,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import oracledb from 'oracledb';
 
-for (const line of fs.readFileSync('.env', 'utf8').split(/\r?\n/)) {
-  const m = line.match(/^([A-Z_]+)=(.*)$/);
-  if (m) process.env[m[1]] = m[2];
+// --env <berkas> (mis. .env.terminal.local) dibaca lebih dulu, lalu .env.
+// Variabel yang sudah ada tidak ditimpa; DB_* diutamakan atas DEPOT_DB_* —
+// sama dengan aplikasi (src/lib/site/config.ts).
+const envArg = process.argv.indexOf('--env');
+for (const file of [envArg > 0 ? process.argv[envArg + 1] : null, '.env'].filter(Boolean)) {
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^([A-Z_]+)=(.*)$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+  }
 }
-const target = process.env.DEPOT_DB_CONNECT_STRING;
+const dbVar = (k) => process.env['DB_' + k] || process.env['DEPOT_DB_' + k];
+const target = dbVar('CONNECT_STRING');
 
 function statements() {
   const raw = fs.readFileSync(path.join('scripts', 'sql', 'yard_livery.sql'), 'utf8');
@@ -39,8 +46,8 @@ function statements() {
 
 oracledb.outFormat = oracledb.OUT_FORMAT_OBJECT;
 const c = await oracledb.getConnection({
-  user: process.env.DEPOT_DB_USER,
-  password: process.env.DEPOT_DB_PASS,
+  user: dbVar('USER'),
+  password: dbVar('PASS'),
   connectString: target,
 });
 
