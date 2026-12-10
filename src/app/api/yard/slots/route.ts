@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSite, WriteRefused } from '@/lib/site';
+import { invalidateYard } from '@/lib/yardCache';
 
 /**
  * Mengunci dan membuka slot di YARD_ROWTIER.
@@ -18,9 +19,10 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const ref = { block: body?.block, slot: Number(body?.slot), row: Number(body?.row), tier: Number(body?.tier) };
-    if (body?.action === 'lock') return NextResponse.json(await getSite().lockSlot(ref));
-    if (body?.action === 'unlock') return NextResponse.json(await getSite().unlockSlot(ref));
-    if (body?.action === 'unlockBlock') return NextResponse.json(await getSite().unlockBlock(body?.block));
+    const done = (r: unknown) => invalidateYard().then(() => NextResponse.json(r));
+    if (body?.action === 'lock') return done(await getSite().lockSlot(ref));
+    if (body?.action === 'unlock') return done(await getSite().unlockSlot(ref));
+    if (body?.action === 'unlockBlock') return done(await getSite().unlockBlock(body?.block));
     return NextResponse.json({ error: 'action must be lock, unlock, or unlockBlock.' }, { status: 400 });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);

@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getSite, siteInfo } from '@/lib/site';
+import { cached } from '@/lib/redisCache';
+import { yardCacheKey, yardCacheTtl } from '@/lib/yardCache';
 
 /**
  * Sumber data lapangan.
@@ -13,7 +15,9 @@ export const revalidate = 0;
 
 export async function GET() {
   try {
-    const data = await getSite().fetchYard();
+    // Redis (opsional, lihat src/lib/yardCache): Oracle dibaca sekali per
+    // YARD_CACHE_TTL_SEC untuk semua peramban; Redis mati = Oracle langsung.
+    const data = await cached(yardCacheKey(), yardCacheTtl(), () => getSite().fetchYard());
     return NextResponse.json({ ...data, meta: { ...data.meta, site: siteInfo() } });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);

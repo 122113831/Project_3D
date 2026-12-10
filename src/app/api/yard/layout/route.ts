@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSite, LayoutConflict, WriteRefused } from '@/lib/site';
+import { invalidateYard } from '@/lib/yardCache';
 
 /**
  * Tata letak lapangan yang dipakai bersama.
@@ -49,6 +50,7 @@ export async function PUT(request: Request) {
       JSON.stringify(body?.layout ?? null),
       Number(body?.baseRevision) || 0,
     );
+    await invalidateYard();
     return NextResponse.json(saved);
   } catch (e) {
     return fail(e);

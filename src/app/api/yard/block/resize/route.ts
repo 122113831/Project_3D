@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSite, WriteRefused } from '@/lib/site';
+import { invalidateYard } from '@/lib/yardCache';
 
 /**
  * Mengubah ukuran blok di database.
@@ -14,7 +15,9 @@ export const revalidate = 0;
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    return NextResponse.json(await getSite().resizeBlock(body));
+    const resized = await getSite().resizeBlock(body);
+    await invalidateYard();
+    return NextResponse.json(resized);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     const status = e instanceof WriteRefused ? 400 : 503;

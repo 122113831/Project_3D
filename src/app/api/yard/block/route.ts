@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSite, WriteRefused } from '@/lib/site';
+import { invalidateYard } from '@/lib/yardCache';
 
 /**
  * Membuat dan memindahkan blok di database depot.
@@ -38,7 +39,9 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    return NextResponse.json(await getSite().createBlock(body));
+    const created = await getSite().createBlock(body);
+    await invalidateYard();
+    return NextResponse.json(created);
   } catch (e) {
     return fail(e);
   }
@@ -48,6 +51,7 @@ export async function PATCH(request: Request) {
   try {
     const body = await request.json();
     await getSite().updatePlacement(body);
+    await invalidateYard();
     return NextResponse.json({ ok: true });
   } catch (e) {
     return fail(e);
