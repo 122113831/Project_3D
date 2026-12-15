@@ -345,6 +345,17 @@ export const doorUv = (A: Atlas) => (u01: number, t01: number): Vec2 => [
 export const NARROW = "'Arial Narrow', 'Roboto Condensed', Arial, sans-serif";
 
 export const INK = '#1c1e20';
+/**
+ * Warna nomor kontainer di badan dry/GP: putih untuk semua livery, kecuali
+ * badannya putih/abu sangat terang (mis. Yang Ming, OOCL) — di sana hitam.
+ */
+export function gpCodeInk(bodyColor: string): string {
+  // Nilai sRGB (bukan linear) supaya ambangnya sama dengan yang terlihat.
+  const c = new THREE.Color(bodyColor).getRGB({ r: 0, g: 0, b: 0 }, THREE.SRGBColorSpace);
+  // Luminans relatif dari sRGB: > 0,75 = badan putih / hampir putih.
+  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  return lum > 0.75 ? INK : '#ffffff';
+}
 const TEAL = '#2ba3bf';
 
 /** Bintang tujuh Maersk, titik ke atas. */
@@ -3113,7 +3124,9 @@ export function realisticContainerModel(
       shininess: 26,
       specular: new THREE.Color('#3a4048'),
     });
-    withMarkings(paint, marksTexture(L, geo.atlas, liv), liv.textColor);
+    // Nomor kontainer dry/GP seragam putih (hitam di badan putih), apa pun
+    // warna tulisan livery-nya; logo & tulisan merek tetap warna livery.
+    withMarkings(paint, marksTexture(L, geo.atlas, liv), gpCodeInk(liv.bodyColor));
     return [
       { name: `gp-${liv.code}-${L}-paint`, geometry: geo.paint, material: paint },
       { name: `gp-${liv.code}-${L}-dark`, geometry: geo.dark, material: dark },
