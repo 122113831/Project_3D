@@ -39,9 +39,7 @@ import type { YardBlock, YardContainer } from '@/lib/types';
 import { useYard } from '@/store/useYard';
 import { useEditor } from '@/store/useEditor';
 import { useYardView } from '@/store/useYardView';
-import { blockBounds, blockPriority, registerLod, setLodMode, updateLod, type LodEntry } from './lodRegistry';
-import { LOD_EAGER_MAX, chunkSlotsFor, lodChunkOf } from '@/lib/lodBudget';
-import { containerPosition } from '@/lib/yard';
+import { blockBounds, blockPriority, registerLod, updateLod } from './lodRegistry';
 import { registerPickable } from './pickRegistry';
 
 /**
@@ -65,19 +63,6 @@ function useFarAssets() {
     // LOD-nya terlihat berkedip. Dengan disamakan, satu warna berarti satu
     // kecerahan di kedua level detail.
     material.color.setRGB(TARGET_LINEAR, TARGET_LINEAR, TARGET_LINEAR, THREE.LinearSRGBColorSpace);
-    // Kontainer yang sedang tampil sebagai model detail disembunyikan di
-    // layer jauh lewat warna instance negatif (lihat applyFarHidden): semua
-    // titiknya dilempar ke luar layar, jadi tidak tergambar. Matriksnya tetap,
-    // jadi picking (raycast CPU) tetap mengenai kontainer itu.
-    material.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <project_vertex>',
-        `#include <project_vertex>
-        #ifdef USE_INSTANCING_COLOR
-          if (instanceColor.r < -0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-        #endif`,
-      );
-    };
     const part = (name: string, geometry: THREE.BufferGeometry): ModelPart[] => [
       { name, geometry, material },
     ];
@@ -169,53 +154,9 @@ type LayerProps = {
   ownColors?: boolean;
   /** Cat badan livery kelompok ini (level jauh, saat pewarnaan mati). */
   bodyPaint?: string;
-  /** Layer jauh: bendera sembunyi per kontainer (potongan yang sedang detail). */
-  farCtl?: FarControl;
 };
 
-/**
- * Bendera sembunyi kontainer di layer jauh satu kelompok. hidden[i] = 1 untuk
- * kontainer items[i] yang sedang tampil sebagai model detail; semua mesh
- * layer jauh kelompok itu (satu per part) ikut disembunyikan bersamaan.
- */
-type FarControl = { hidden: Uint8Array; meshes: Set<THREE.InstancedMesh> };
-
-/** Komponen merah asli tiap instance yang sedang disembunyikan (untuk dipulihkan). */
-const farBackup = new WeakMap<THREE.InstancedMesh, Float32Array>();
-
-/**
- * Terapkan bendera sembunyi ke warna instance: merah = -1 disembunyikan oleh
- * shader layer jauh (useFarAssets), nilai aslinya disimpan untuk dipulihkan.
- * Dipanggil juga sesudah writeColors, yang menulis ulang semua warna.
- */
-function applyFarHidden(mesh: THREE.InstancedMesh, hidden: Uint8Array) {
-  const col = mesh.instanceColor;
-  if (!col) return;
-  const a = col.array as Float32Array;
-  const n = Math.min(hidden.length, mesh.count);
-  let backup = farBackup.get(mesh);
-  if (!backup || backup.length !== hidden.length) {
-    backup = new Float32Array(hidden.length);
-    farBackup.set(mesh, backup);
-  }
-  let dirty = false;
-  for (let i = 0; i < n; i++) {
-    const r = a[i * 3];
-    if (hidden[i]) {
-      if (r > -0.5) {
-        backup[i] = r;
-        a[i * 3] = -1;
-        dirty = true;
-      }
-    } else if (r < -0.5) {
-      a[i * 3] = backup[i];
-      dirty = true;
-    }
-  }
-  if (dirty) col.needsUpdate = true;
-}
-
-function InstancedLayer({ block, items, part, pickable = false, ownColors = false, bodyPaint, farCtl }: LayerProps) {
+function InstancedLayer({ block, items, part, pickable = false, ownColors = false, bodyPaint }: LayerProps) {
   const ref = useRef<THREE.InstancedMesh>(null);
   const invalidate = useThree((s) => s.invalidate);
 
@@ -253,20 +194,8 @@ function InstancedLayer({ block, items, part, pickable = false, ownColors = fals
     const mesh = ref.current;
     if (!mesh) return;
     writeColors(mesh, items, colorMode, filter, selectedNo, ownColors, paintStyle, bodyPaint);
-    // writeColors menulis ulang semua warna: bendera sembunyi dipasang lagi.
-    if (farCtl) applyFarHidden(mesh, farCtl.hidden);
     invalidate();
-  }, [items, part, geometry, colorMode, filter, selectedNo, ownColors, paintStyle, bodyPaint, farCtl, invalidate]);
-
-  useEffect(() => {
-    const mesh = ref.current;
-    if (!mesh || !farCtl) return;
-    farCtl.meshes.add(mesh);
-    applyFarHidden(mesh, farCtl.hidden);
-    return () => {
-      farCtl.meshes.delete(mesh);
-    };
-  }, [farCtl, geometry]);
+  }, [items, part, geometry, colorMode, filter, selectedNo, ownColors, paintStyle, bodyPaint, invalidate]);
 
   useEffect(() => {
     const mesh = ref.current;
@@ -330,10 +259,6 @@ type StackProps = {
   nearOwnColors?: boolean;
   /** Cat badan livery kelompok ini — level jauh memakainya saat pewarnaan mati. */
   bodyPaint?: string;
-  /** Lebar potongan LOD blok ini (chunkSlotsFor), sama untuk semua kelompoknya. */
-  chunkSlots: number;
-  /** Pasang semua model detail sejak awal (yard kecil, lihat LOD_EAGER_MAX). */
-  eager: boolean;
 };
 
 /**
@@ -344,136 +269,47 @@ type StackProps = {
  * seluruh matriks ditulis + di-upload lagi — persis saat kamera sedang
  * bergerak, yaitu saat frame budget paling sempit.
  */
-/** Satu potongan LOD kelompok ini: kontainernya, indeksnya di `items`, dan kotak batasnya. */
-type Chunk = { id: number; items: YardContainer[]; index: number[]; bounds: THREE.Box3 };
-
-const _p = new THREE.Vector3();
-
-/** Pecah kontainer satu kelompok ke potongan LOD selebar `width` slot (sama untuk semua kelompok satu blok). */
-function chunksOf(block: YardBlock, items: YardContainer[], width: number): Chunk[] {
-  const map = new Map<number, Chunk>();
-  items.forEach((c, i) => {
-    const id = lodChunkOf(c.bay, width);
-    let ch = map.get(id);
-    if (!ch) {
-      ch = { id, items: [], index: [], bounds: new THREE.Box3() };
-      map.set(id, ch);
-    }
-    ch.items.push(c);
-    ch.index.push(i);
-    const [x, y, z] = containerPosition(block, c);
-    ch.bounds.expandByPoint(_p.set(x, y, z));
-  });
-  // Pusat kontainer → badannya (setengah 40ft ± sedikit), ikut rotasi blok.
-  for (const ch of map.values()) ch.bounds.expandByScalar(BOX.len40 / 2);
-  return [...map.values()].sort((x, y) => x.id - y.id);
-}
-
-/** Model detail yang sudah dipanaskan sejak awal (satu potongan per model, lihat ContainerStack). */
-const prewarmed = new WeakSet<ModelPart[]>();
-/** Potongan yang shadernya sedang disiapkan. */
-const preparing = new WeakSet<LodEntry>();
-
-const ContainerStack = memo(function ContainerStack({ block, items, far, near, nearOwnColors = false, bodyPaint, chunkSlots, eager }: StackProps) {
-  const chunkRefs = useRef(new Map<number, THREE.Group>());
+const ContainerStack = memo(function ContainerStack({ block, items, far, near, nearOwnColors = false, bodyPaint }: StackProps) {
+  const farRef = useRef<THREE.Group>(null);
+  const nearRef = useRef<THREE.Group>(null);
   const invalidate = useThree((s) => s.invalidate);
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
 
-  // Potongan LOD dan bendera sembunyi layer jauh, dibuat ulang hanya saat isi
-  // kelompok berubah (items stabil antar render, lihat Blocks).
-  const chunks = useMemo(() => chunksOf(block, items, chunkSlots), [block, items, chunkSlots]);
-  const farCtl = useMemo<FarControl>(() => ({ hidden: new Uint8Array(items.length), meshes: new Set() }), [items]);
-
-  // Potongan yang model detailnya sudah dipasang (diminta registry LOD saat
-  // pertama kali terpilih). Potongan yang tidak pernah didekati kamera tidak
-  // pernah membuat mesh detail sama sekali.
-  const [live, setLive] = useState<ReadonlySet<number>>(() => new Set());
-  const entries = useRef(new Map<number, LodEntry>());
-
-  // Daftarkan semua potongan ke registry LOD (murah: belum ada mesh detail).
   useEffect(() => {
-    if (!near) return;
-    // Kelompok PERTAMA yang memakai model detail ini memasang satu potongan
-    // (yang terkecil) sejak awal, supaya shader & teksturnya dikompilasi saat
-    // halaman dimuat — bukan saat kamera pertama kali mendekat. Material
-    // dipakai bersama antar potongan dan blok, jadi sesudah itu potongan lain
-    // langsung siap. Tanpa ini logo di depo telat muncul beberapa detik tiap
-    // kali kamera mendekati livery baru (2026-12-07).
-    //
-    // Yard kecil (eager, mis. depo): SEMUA potongan dipasang sejak awal
-    // seperti sebelum LOD per potongan — memasangnya saat didekati terukur
-    // jeda 1,1 dtk dan logo telat 1,8 dtk setelah kamera sampai, padahal
-    // memasang semuanya di yard kecil murah.
-    const first = !prewarmed.has(near) && chunks.length > 0;
-    if (first) prewarmed.add(near);
-    const smallest = first ? chunks.reduce((m, ch) => (ch.items.length < m.items.length ? ch : m)) : null;
-    setLive(eager ? new Set(chunks.map((ch) => ch.id)) : smallest ? new Set([smallest.id]) : new Set());
-    const offs: (() => void)[] = [];
-    for (const ch of chunks) {
-      const group = chunkRefs.current.get(ch.id);
-      if (!group) continue;
-      const setFar = (visible: boolean) => {
-        for (const i of ch.index) farCtl.hidden[i] = visible ? 0 : 1;
-        for (const mesh of farCtl.meshes) applyFarHidden(mesh, farCtl.hidden);
-      };
-      const entry: LodEntry = {
-        key: `${block.id}#${ch.id}`,
-        count: ch.items.length,
-        near: group,
-        setFar,
-        bounds: ch.bounds,
-        ready: false,
-        request: () => setLive((prev) => (prev.has(ch.id) ? prev : new Set(prev).add(ch.id))),
-      };
-      entries.current.set(ch.id, entry);
-      const off = registerLod(entry);
-      offs.push(() => {
-        off();
-        entries.current.delete(ch.id);
-        // Lepas dari registry = kembali ke kotak sederhana, supaya tidak ada
-        // potongan yang tertinggal detail tanpa diatur lagi.
-        if (group.visible) {
-          group.visible = false;
-          setFar(true);
-        }
-      });
-    }
+    const farGroup = farRef.current;
+    const nearGroup = nearRef.current;
+    if (!farGroup || !nearGroup) return;
     invalidate();
+    // Shader level dekat dikompilasi DULU di latar belakang
+    // (KHR_parallel_shader_compile), baru bloknya boleh naik ke detail.
+    // Tanpa ini kompilasinya terjadi saat level dekat pertama kali tampak —
+    // persis saat pengguna zoom — dan satu program bisa memblokir ±0,5 dtk
+    // (terukur ±3,5 dtk total saat zoom tepat setelah refresh).
+    let unregister: (() => void) | null = null;
+    let cancelled = false;
+    // Ditunggu sampai BENAR-BENAR selesai. Batas tunggu (1,5 dtk) sempat
+    // dicoba supaya logo tidak tertahan program lambat, tapi blok yang naik
+    // sebelum shadernya jadi memaksa GPU menunggu saat pertama digambar —
+    // terukur jeda 1,6–4,2 dtk saat zoom. Dibatalkan.
+    // Kompilasi baru DIMULAI saat kamera diam: memulainya di tengah zoom
+    // terukur menambah jeda GPU (render ulang dari model yang baru jadi).
+    trackCompile(whenQuiet().then(() => (cancelled ? undefined : gl.compileAsync(nearGroup, camera, scene))))
+      .catch(() => undefined)
+      // Tekstur level dekat diunggah satu per satu di waktu tenang, SEBELUM
+      // bloknya boleh naik ke detail (lihat warmTextures).
+      .then(() => (near ? warmTextures(gl, near) : undefined))
+      .then(() => {
+        if (cancelled) return;
+        unregister = registerLod({ key: block.id, far: farGroup, near: nearGroup, bounds: blockBounds(block) });
+        invalidate();
+      });
     return () => {
-      for (const off of offs) off();
+      cancelled = true;
+      unregister?.();
     };
-  }, [block, near, chunks, farCtl, invalidate, eager]);
-
-  // Potongan yang baru dipasang: shader dikompilasi DULU di latar belakang
-  // (KHR_parallel_shader_compile) dan tekstur diunggah di waktu tenang, baru
-  // potongan boleh naik ke detail. Tanpa ini kompilasinya terjadi saat level
-  // dekat pertama kali tampak — persis saat pengguna zoom — dan satu program
-  // bisa memblokir ±0,5 dtk. Ditunggu sampai BENAR-BENAR selesai (batas
-  // tunggu terukur memberi jeda GPU 1,6–4,2 dtk), dan baru DIMULAI saat kamera
-  // diam. Material dipakai bersama antar potongan dan blok, jadi sesudah
-  // potongan pertama sebuah livery, kompilasinya praktis seketika.
-  useEffect(() => {
-    if (!near) return;
-    for (const id of live) {
-      const entry = entries.current.get(id);
-      const group = chunkRefs.current.get(id);
-      // Sudah siap atau sedang disiapkan: jangan dimulai ulang. (Dulu tiap
-      // potongan baru membatalkan & memulai ulang semua yang masih menunggu.)
-      if (!entry || !group || entry.ready || preparing.has(entry)) continue;
-      preparing.add(entry);
-      const stale = () => entries.current.get(id) !== entry;
-      trackCompile(whenQuiet().then(() => (stale() ? undefined : gl.compileAsync(group, camera, scene))))
-        .catch(() => undefined)
-        .then(() => warmTextures(gl, near))
-        .then(() => {
-          if (stale()) return;
-          entry.ready = true;
-          invalidate();
-        });
-    }
-  }, [live, near, gl, scene, camera, invalidate]);
+  }, [block, near, invalidate, gl, scene, camera]);
 
   if (items.length === 0) return null;
 
@@ -492,90 +328,7 @@ const ContainerStack = memo(function ContainerStack({ block, items, far, near, n
     <>
       {/* Layer jauh selalu ada di scene graph — picking meraycast mesh ini apa
           pun level yang sedang tampak, dan kotak sederhana jauh lebih murah
-          diraycast daripada puluhan ribu segitiga per instance. Kontainer yang
-          sedang detail disembunyikan per instance (farCtl). */}
-      {far.map((part) => (
-        <InstancedLayer key={part.name} block={block} items={items} part={part} pickable bodyPaint={bodyPaint} farCtl={farCtl} />
-      ))}
-      {chunks.map((ch) => (
-        <group
-          key={ch.id}
-          visible={false}
-          ref={(el) => {
-            if (el) chunkRefs.current.set(ch.id, el);
-            else chunkRefs.current.delete(ch.id);
-          }}
-        >
-          {live.has(ch.id) &&
-            near.map((part) => <InstancedLayer key={part.name} block={block} items={ch.items} part={part} ownColors={nearOwnColors} />)}
-        </group>
-      ))}
-    </>
-  );
-});
-
-/**
- * Versi DEPO (cara lama, sebelum LOD per potongan): satu kelompok = satu
- * entri LOD selebar blok, model detailnya dipasang & shadernya dikompilasi
- * sejak dimuat, dan registry memilih 4 blok terdekat (mode 'blocks').
- */
-const ContainerStackBlock = memo(function ContainerStackBlock({ block, items, far, near, nearOwnColors = false, bodyPaint }: StackProps) {
-  const farRef = useRef<THREE.Group>(null);
-  const nearRef = useRef<THREE.Group>(null);
-  const invalidate = useThree((s) => s.invalidate);
-  const gl = useThree((s) => s.gl);
-  const scene = useThree((s) => s.scene);
-  const camera = useThree((s) => s.camera);
-
-  useEffect(() => {
-    const farGroup = farRef.current;
-    const nearGroup = nearRef.current;
-    if (!farGroup || !nearGroup) return;
-    invalidate();
-    let unregister: (() => void) | null = null;
-    let cancelled = false;
-    // Shader dikompilasi di latar belakang saat kamera diam, tekstur diunggah
-    // di waktu tenang, BARU blok boleh naik ke detail (lihat ContainerStack).
-    trackCompile(whenQuiet().then(() => (cancelled ? undefined : gl.compileAsync(nearGroup, camera, scene))))
-      .catch(() => undefined)
-      .then(() => (near ? warmTextures(gl, near) : undefined))
-      .then(() => {
-        if (cancelled) return;
-        unregister = registerLod({
-          key: block.id,
-          count: items.length,
-          near: nearGroup,
-          setFar: (visible) => {
-            farGroup.visible = visible;
-          },
-          bounds: blockBounds(block),
-          ready: true,
-          request: () => undefined,
-        });
-        invalidate();
-      });
-    return () => {
-      cancelled = true;
-      unregister?.();
-      nearGroup.visible = false;
-      farGroup.visible = true;
-    };
-  }, [block, items, near, invalidate, gl, scene, camera]);
-
-  if (items.length === 0) return null;
-
-  if (!near) {
-    return (
-      <>
-        {far.map((part) => (
-          <InstancedLayer key={part.name} block={block} items={items} part={part} pickable bodyPaint={bodyPaint} />
-        ))}
-      </>
-    );
-  }
-
-  return (
-    <>
+          diraycast daripada puluhan ribu segitiga per instance. */}
       <group ref={farRef}>
         {far.map((part) => (
           <InstancedLayer key={part.name} block={block} items={items} part={part} pickable bodyPaint={bodyPaint} />
@@ -583,7 +336,13 @@ const ContainerStackBlock = memo(function ContainerStackBlock({ block, items, fa
       </group>
       <group ref={nearRef} visible={false}>
         {near.map((part) => (
-          <InstancedLayer key={part.name} block={block} items={items} part={part} ownColors={nearOwnColors} />
+          <InstancedLayer
+            key={part.name}
+            block={block}
+            items={items}
+            part={part}
+            ownColors={nearOwnColors}
+          />
         ))}
       </group>
     </>
@@ -663,15 +422,10 @@ function Blocks({ models, real }: { models: DetailModels | null; real: boolean }
           if (prev && prev.length === g.items.length && prev.every((x, i) => x === g.items[i])) g.items = prev;
           else stable.current.items.set(k, g.items);
         }
-        return { block, groups: [...groups.values()], chunkSlots: chunkSlotsFor(raw.slots, raw.containers.length) };
+        return { block, groups: [...groups.values()] };
       }),
     [data, resolve, useLiveries],
   );
-  // Depo memakai cara lama (4 blok terdekat), terminal anggaran ±300 kontainer.
-  const perBlock = data != null && data.meta.site?.type !== 'terminal';
-  useEffect(() => setLodMode(perBlock ? 'blocks' : 'budget'), [perBlock]);
-  const Stack = perBlock ? ContainerStackBlock : ContainerStack;
-  const eager = useMemo(() => (data?.blocks ?? []).reduce((n, b) => n + b.containers.length, 0) <= LOD_EAGER_MAX, [data]);
 
   // Model realistis per livery dibangun bertahap (modelWarmup): kelompok yang
   // modelnya belum siap tampil dengan level jauh dulu, lalu naik ke detail
@@ -705,12 +459,12 @@ function Blocks({ models, real }: { models: DetailModels | null; real: boolean }
 
   return (
     <group>
-      {split.map(({ block, groups, chunkSlots }) => (
+      {split.map(({ block, groups }) => (
         <group key={block.id}>
           {groups.map((g) => {
             const realistic = useLiveries && (g.kind !== 'tank' || g.livery != null);
             return (
-              <Stack
+              <ContainerStack
                 key={g.key}
                 block={block}
                 items={g.items}
@@ -718,8 +472,6 @@ function Blocks({ models, real }: { models: DetailModels | null; real: boolean }
                 near={nearFor(g, block)}
                 nearOwnColors={realistic ? apaAdanya : pakaiWarnaAset}
                 bodyPaint={realistic ? g.livery?.bodyColor : undefined}
-                chunkSlots={chunkSlots}
-                eager={eager}
               />
             );
           })}

@@ -12,7 +12,8 @@ import { EquipmentWorkPanel } from './EquipmentWorkPanel';
 import { DermagaPanel } from '@/dermaga/hud/DermagaPanel';
 import { RoadGenerator } from '@/dermaga/hud/RoadGenerator';
 import { EditorPalette } from './EditorPalette';
-import { InspectView } from './InspectView';
+import { InspectView, warmSamples } from './InspectView';
+import type { YardContainer } from '@/lib/types';
 import { KioskView } from './KioskView';
 import { LivePanel } from './LivePanel';
 import { Minimap } from './Minimap';
@@ -71,6 +72,19 @@ export function Hud() {
   // terintegrasi). Kontainer terakhir disimpan supaya isinya tetap ada.
   const [lastSelected, setLastSelected] = useState(selected);
   if (selected && selected !== lastSelected) setLastSelected(selected);
+  // Klik PERTAMA dulu tetap membayar biaya itu (popup tersendat). Sekarang
+  // layar inspeksi dipasang tersembunyi beberapa detik setelah data lapangan
+  // tiba, dan kanvasnya memanaskan shader GP/reefer/tank (lihat Stage).
+  const hasData = useYard((s) => !!s.data);
+  const [warm, setWarm] = useState<YardContainer[] | null>(null);
+  useEffect(() => {
+    if (!hasData || warm) return;
+    const t = setTimeout(() => {
+      const samples = warmSamples(useYard.getState().data?.blocks ?? []);
+      if (samples.length) setWarm(samples);
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [hasData, warm]);
   if (kiosk && !editing) return <KioskView />;
 
   // Di editor tidak ada layar inspeksi: kontainer sedang disembunyikan, dan
@@ -78,7 +92,7 @@ export function Hud() {
   // juga — bukan hanya di Picking — supaya jalur mana pun yang sempat mengisi
   // `selected` tidak membuka popup di tengah penyuntingan.
   const inspecting = !!selected && !editing;
-  const inspectC = selected ?? lastSelected;
+  const inspectC = selected ?? lastSelected ?? warm?.[0] ?? null;
 
   return (
     <div
@@ -140,7 +154,7 @@ export function Hud() {
         </div>
       )}
 
-      {inspectC && !editing && <InspectView c={inspectC} open={inspecting} />}
+      {inspectC && !editing && <InspectView c={inspectC} open={inspecting} warm={warm} />}
       <CommandPalette />
       <EditorPalette />
       {/* Modul dermaga: tombol jalan terminal (aset editor), hanya saat editor terbuka. */}

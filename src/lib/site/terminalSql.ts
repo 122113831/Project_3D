@@ -40,13 +40,12 @@ export const TERMINAL_BLOCK_SQL = `
    WHERE NVL(phys_virtual, 'P') = 'P'
    ORDER BY y, x`;
 
-export const TERMINAL_CONTAINER_SQL = `
-  SELECT * FROM (
-  SELECT TRIM(y.yard_block)                  AS yard_block,
-         TO_NUMBER(TRIM(y.yard_slot))        AS yard_slot,
-         TO_NUMBER(TRIM(y.yard_row))         AS yard_row,
-         TO_NUMBER(TRIM(y.yard_tier))        AS yard_tier,
-         TRIM(NVL(i.container_no, y.container_number)) AS ctr_no,
+/**
+ * Kolom data kontainer dari ITEM_ACTIVE / ITEM (alias `i`) dengan nama kolom
+ * CONTAINER depo. Dipakai lapangan sekarang dan putar ulang (HISTORY), supaya
+ * terjemahan nilainya satu.
+ */
+const ITEM_COLUMNS = `
          i.ctr_size                          AS ctr_size,
          CASE WHEN UPPER(TRIM(i.is_reefer)) = 'Y' THEN 'RF'
               WHEN UPPER(TRIM(i.ctr_type)) IN ('TNK', 'TK', 'TANK') THEN 'TK'
@@ -60,7 +59,15 @@ export const TERMINAL_CONTAINER_SQL = `
          i.gross                             AS gross,
          TO_CHAR(i.tare)                     AS tare,
          TRIM(i.ves_name)                    AS vessel_name,
-         NVL(i.stack_date, NVL(i.disc_date, i.truck_in_date)) AS receiv_date,
+         NVL(i.stack_date, NVL(i.disc_date, i.truck_in_date)) AS receiv_date`;
+
+export const TERMINAL_CONTAINER_SQL = `
+  SELECT * FROM (
+  SELECT TRIM(y.yard_block)                  AS yard_block,
+         TO_NUMBER(TRIM(y.yard_slot))        AS yard_slot,
+         TO_NUMBER(TRIM(y.yard_row))         AS yard_row,
+         TO_NUMBER(TRIM(y.yard_tier))        AS yard_tier,
+         TRIM(NVL(i.container_no, y.container_number)) AS ctr_no,${ITEM_COLUMNS},
          ROW_NUMBER() OVER (
            PARTITION BY y.container_key
            ORDER BY TO_NUMBER(TRIM(y.yard_slot))
@@ -90,6 +97,12 @@ export const TERMINAL_GATE_SOURCE = `(
          ves_id                              AS ves_id
     FROM gate_operation
    WHERE undo_time IS NULL)`;
+
+/**
+ * Data kontainer untuk putar ulang: ITEM (semua kontainer, termasuk yang sudah
+ * keluar — ITEM_ACTIVE hanya yang masih ada), kunci CONTAINER_KEY (ITEM_PK_NEW).
+ */
+export const TERMINAL_CTR_ATTR_SOURCE = `(SELECT i.container_key AS ctr_key,${ITEM_COLUMNS} FROM item i)`;
 
 /** Alat yang menangani perjalanan gate `g` — lewat indeks VES_ID + CONTAINER_KEY. */
 export const TERMINAL_EQUIPMENT_SQL = `(SELECT TRIM(MAX(p.kode_alat) KEEP (DENSE_RANK LAST ORDER BY p.update_time))

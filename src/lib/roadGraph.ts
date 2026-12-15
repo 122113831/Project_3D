@@ -1,4 +1,4 @@
-import { LANE, PITCH, ROAD, ROAD_ARMS } from './constants';
+import { BOX, LANE, PITCH, ROAD, ROAD_ARMS } from './constants';
 import type { LayoutEquipment, LayoutRoad } from './layout';
 import { roadLen } from './roadSnap';
 import type { ContainerSize, YardBlock } from './types';
@@ -282,6 +282,14 @@ const MERGE_BACK = STOP_APPROACH + 12;
  * di bay, dan kontainer yang diangkat RTG ada tepat di bawah spreadernya.
  */
 export const LOAD_BEHIND = 4.8;
+/** Muka depan muatan di chassis, lokal truk (lihat createChassisGeometry FRONT_X). */
+export const LOAD_FRONT = 1.3;
+/**
+ * Jarak tengah muatan di belakang titik pose truk, menurut ukurannya.
+ * Kontainer 40ft memenuhi chassis (LOAD_BEHIND). Kontainer 20ft duduk di
+ * DEPAN chassis, tepat di belakang kepala truk — bukan di tengahnya.
+ */
+export const loadBehind = (size: number): number => (size === 40 ? LOAD_BEHIND : BOX.len20 / 2 - LOAD_FRONT);
 
 /**
  * Satu cara masuk-keluar titik berhenti, menurut arah laju di lajur layanan
@@ -376,10 +384,12 @@ export function stopFor(
     return bestI;
   };
   const entries: StopEntry[] = [];
+  // Muatan (bukan kepala truk) yang tepat di bay: 20ft duduk di depan chassis.
+  const behind = loadBehind(size);
   for (const dir of [1, -1] as const) {
-    const pAlong = centre + dir * LOAD_BEHIND;
+    const pAlong = centre + dir * behind;
     const viaAlong = centre - dir * STOP_APPROACH;
-    const outAlong = centre + dir * (LOAD_BEHIND + STOP_APPROACH);
+    const outAlong = centre + dir * (behind + STOP_APPROACH);
     // Masuk: simpul di BELAKANG titik menepi; keluar: di DEPAN titik kembali.
     const inNode = pickRoad(viaAlong, viaAlong - dir * (MERGE_BACK - STOP_APPROACH), (-dir) as 1 | -1);
     const outNode = pickRoad(outAlong, outAlong + dir * (MERGE_BACK - STOP_APPROACH), dir);
@@ -434,6 +444,12 @@ function trace(prev: Int32Array, end: number): number[] {
   const out: number[] = [];
   for (let u = end; u >= 0; u = prev[u]) out.push(u);
   return out.reverse();
+}
+
+/** Simpul-simpul rute terpendek dari `from` ke `to`; null kalau tak tersambung. */
+export function shortestPath(g: RoadGraph, from: number, to: number): number[] | null {
+  const { dist, prev } = dijkstra(g, [{ node: from, cost: 0 }]);
+  return Number.isFinite(dist[to]) ? trace(prev, to) : null;
 }
 
 const dist2 = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -539,6 +555,27 @@ export function sampleRoute(r: Route, s: number): { x: number; z: number; ry: nu
   // Truk menghadap +X lokal; ry ini membawa +X ke arah (dx, dz).
   const ry = Math.atan2(-(b.z - a.z), b.x - a.x);
   return { x: p.x, z: p.z, ry };
+}
+
+/**
+ * Ujung rute dipotong mundur sampai `need` meter terakhirnya lurus. Truk yang
+ * berhenti di ujungnya (area tunggu) jadi sejajar jalan, bukan miring di
+ * tengah tikungan. Rute yang tidak punya bagian lurus sepanjang itu dibiarkan.
+ */
+export function trimToStraight(r: Route, need = 16, tol = 0.06): Route {
+  for (let s = r.length; s >= need; s -= 1) {
+    const end = sampleRoute(r, s).ry;
+    const bent = [need / 2, need].some((back) => {
+      const d = end - sampleRoute(r, s - back).ry;
+      return Math.abs(Math.atan2(Math.sin(d), Math.cos(d))) >= tol;
+    });
+    if (bent) continue;
+    if (s >= r.length - 1e-6) return r;
+    const pts = r.pts.filter((_, i) => r.cum[i] < s);
+    pts.push(pointAt(r, s));
+    return makeRoute(pts);
+  }
+  return r;
 }
 
 /**

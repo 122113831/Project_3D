@@ -8,6 +8,7 @@ import { useDock } from '@/store/useDock';
 import { useRsWorks } from '@/store/useRsWorks';
 import { useEquipmentPanel } from '@/store/useEquipmentPanel';
 import { warmupStats } from '@/lib/modelWarmup';
+import { allTruckPoses, workPose } from './trafficRegistry';
 
 /**
  * Kait perekaman video: HANYA aktif bila URL memuat `?record`. Membuka
@@ -26,7 +27,7 @@ export function RecordHooks() {
   useEffect(() => {
     if (!new URLSearchParams(window.location.search).has('record')) return;
     const w = window as unknown as { __rec?: unknown };
-    w.__rec = { camera, controls, invalidate, gl, scene, setDpr, useYard, useTraffic, useDock, useRsWorks, useEquipmentPanel, warmupStats };
+    w.__rec = { camera, controls, invalidate, gl, scene, setDpr, useYard, useTraffic, useDock, useRsWorks, useEquipmentPanel, warmupStats, allTruckPoses, workPose };
     return () => {
       delete w.__rec;
     };

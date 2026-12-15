@@ -11,8 +11,11 @@ import {
   rsReach,
   rsSpreaderBottom,
   rsUnits,
+  rsGraph,
+  roadPath,
 } from '../src/lib/rsPlan';
 import type { YardBlock, YardContainer } from '../src/lib/types';
+import { ROAD } from '../src/lib/constants';
 
 const ctr = (bay: number, row: number, tier: number, no = `TEST${bay}${row}${tier}`): YardContainer =>
   ({ no, size: 20, bay, row, tier }) as YardContainer;
@@ -220,5 +223,16 @@ describe('rsPlan: RS lewat dalam lapangan, bukan jalan keliling (bug parkir di l
     const pts = plan.steps.flatMap((s) => (s.kind === 'drive' ? s.pts : []));
     // Blok C: z 115,4–129,9, x −7,5–94,9.
     expect(pts.filter((p) => p.x > -7.5 && p.x < 94.9 && p.z > 115.4 && p.z < 129.9)).toEqual([]);
+  });
+});
+
+describe('roadPath: RS menyusuri jalan, tidak memotong lapangan', () => {
+  it('lintasan di antara dua titik di samping jalan lurus tetap di badan jalan (lajur kiri)', () => {
+    const roads = [0, 24, 48].map((x, i) => ({ id: `r${i}`, kind: 'straight' as const, ry: 0, x, z: 0 }));
+    const g = rsGraph([], roads);
+    expect(g).not.toBeNull();
+    const pts = roadPath(g, { x: -10, z: 12 }, { x: 58, z: 12 });
+    expect(pts.length).toBeGreaterThan(1);
+    for (const p of pts) expect(Math.abs(p.z)).toBeLessThanOrEqual(ROAD.width / 2);
   });
 });

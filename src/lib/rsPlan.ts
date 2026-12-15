@@ -18,6 +18,7 @@ import { isBlocked } from './slots';
 import type { YardBlock, YardContainer } from './types';
 import { aroundBlock, containerPosition } from './yard';
 import type { LayoutEquipment, LayoutRoad } from './layout';
+import { buildRoadGraph, keepLeft, loadBehind, roundCorners, shortestPath, type RoadGraph } from './roadGraph';
 
 /** Geometri boom — HARUS sama dengan RS di reachStacker.ts (diuji). */
 export const RS_BOOM = {
@@ -230,6 +231,47 @@ function lRoute(obs: readonly Box[], a: Pt, b: Pt): Pt[] {
   return [cost(c1) <= cost(c2) ? c1 : c2];
 }
 
+/** Geseran lajur kiri di jalan dua arah — sama dengan truk (KEEP_LEFT di Traffic). */
+const RS_KEEP_LEFT = 3.5;
+
+/** Graf jalan untuk RS: jaringan yang sama dengan truk, tanpa gate. */
+export function rsGraph(blocks: readonly YardBlock[], roads: readonly LayoutRoad[]): RoadGraph | null {
+  const g = buildRoadGraph(blocks, roads, [], { x: 0, z: 0 });
+  return g.nodes.some((_, i) => g.adj[i].length) ? g : null;
+}
+
+/**
+ * Lintasan a → b LEWAT JALAN: menepi ke simpul jalan terdekat, menyusuri graf
+ * jalan (lajur kiri, tikungan dibulatkan), lalu turun ke b. Ujung yang membuat
+ * RS berbalik arah (simpul di belakang titik awal/akhir) dibuang. Tanpa graf
+ * jalan: sudut L lama.
+ */
+export function roadPath(g: RoadGraph | null, a: Pt, b: Pt, obs: readonly Box[] = []): Pt[] {
+  if (!g) return lRoute(obs, a, b);
+  const near = (p: Pt) => {
+    let best = -1;
+    let d = Infinity;
+    g.nodes.forEach((n, i) => {
+      if (!g.adj[i].length) return;
+      const k = Math.hypot(n.x - p.x, n.z - p.z);
+      if (k < d) {
+        d = k;
+        best = i;
+      }
+    });
+    return best;
+  };
+  const ids = shortestPath(g, near(a), near(b));
+  if (!ids) return lRoute(obs, a, b);
+  let pts = ids.map((i) => g.nodes[i]);
+  // Simpul pertama/terakhir yang ada di belakang (sudut tajam) dilewati.
+  const back = (p: Pt, q: Pt, r: Pt) => dot(sub(q, p), sub(r, q)) < 0;
+  while (pts.length >= 2 && back(a, pts[0], pts[1])) pts = pts.slice(1);
+  while (pts.length >= 2 && back(pts[pts.length - 2], pts[pts.length - 1], b)) pts = pts.slice(0, -1);
+  if (pts.length >= 2) pts = keepLeft(pts, RS_KEEP_LEFT, false, false);
+  return roundCorners([a, ...pts, b], 7, 5).slice(1, -1);
+}
+
 /** Ruang yang dibutuhkan RS di depan baris tepi: jarak kerja + buritan + sela. */
 export const RS_NEED_CLEAR = RS_WORK_DIST + 5.8 + 0.5;
 const CLEAR_MAX = 40;
@@ -294,7 +336,7 @@ function leaveBay(bay: Pt, fwd: Pt, lat: Pt, target: Pt, pose: Pose): { step: Rs
  * berbelok dan MAJU masuk. Keduanya berakhir di tengah lajur dengan arah
  * moncong semula.
  */
-function enterBay(bay: Pt, fwd: Pt, lat: Pt, from: Pt, pose: Pose, obs: readonly Box[]): RsStep[] {
+function enterBay(bay: Pt, fwd: Pt, lat: Pt, from: Pt, pose: Pose, obs: readonly Box[], g: RoadGraph | null = null): RsStep[] {
   const e = bayEnd(bay, fwd, from);
   const dir = { x: fwd.x * e, z: fwd.z * e };
   const travel = laneDir(lat, from, bay);
@@ -303,7 +345,7 @@ function enterBay(bay: Pt, fwd: Pt, lat: Pt, from: Pt, pose: Pose, obs: readonly
     const pass = add(add(bay, dir, BAY_OUT + TURN_R), travel, TURN_R);
     const approach = add(pass, travel, -10);
     return [
-      { kind: 'drive', reverse: false, pose, pts: [from, ...lRoute(obs, from, approach), approach, pass] },
+      { kind: 'drive', reverse: false, pose, pts: [from, ...roadPath(g, from, approach, obs), approach, pass] },
       { kind: 'drive', reverse: true, pose, pts: [pass, add(bay, dir, BAY_OUT), bay] },
     ];
   }
@@ -311,7 +353,7 @@ function enterBay(bay: Pt, fwd: Pt, lat: Pt, from: Pt, pose: Pose, obs: readonly
   const turnIn = add(add(bay, dir, BAY_OUT + TURN_R), travel, -TURN_R);
   const approach = add(turnIn, travel, -8);
   return [
-    { kind: 'drive', reverse: false, pose, pts: [from, ...lRoute(obs, from, approach), approach, turnIn, add(bay, dir, BAY_OUT), bay] },
+    { kind: 'drive', reverse: false, pose, pts: [from, ...roadPath(g, from, approach, obs), approach, turnIn, add(bay, dir, BAY_OUT), bay] },
   ];
 }
 
@@ -328,6 +370,7 @@ export function planRsJob(
   roads: readonly LayoutRoad[] = [],
 ): RsJobPlan {
   const obs = obstacles(blocks, roads);
+  const g = rsGraph(blocks, roads);
   const others = obstacles(blocks.filter((b) => b.id !== block.id), roads, 0.5);
   const n = inward(block, side);
   const t0 = along(block);
@@ -366,7 +409,7 @@ export function planRsJob(
   const lane = add(out.end, out.travel, 4);
   const steps: RsStep[] = [
     out.step,
-    { kind: 'drive', reverse: false, pose: rest, pts: [out.end, lane, ...lRoute(obs, lane, S1), S1, add(A1, n, -4), A1] },
+    { kind: 'drive', reverse: false, pose: rest, pts: [out.end, lane, ...roadPath(g, lane, S1, obs), S1, add(A1, n, -4), A1] },
     { kind: 'boom', from: rest, to: grabPose, dur: 2.6 },
     { kind: 'boom', from: grabPose, to: grabPose, dur: 0.6, event: 'grab' },
     { kind: 'boom', from: grabPose, to: liftPose, dur: 1.2 },
@@ -391,7 +434,7 @@ export function planRsJob(
   steps.push(
     { kind: 'drive', reverse: true, pose: rest, pts: [A2, add(A2, n, -5), back] },
     { kind: 'drive', reverse: false, pose: rest, pts: [back, from] },
-    ...enterBay(bay, fwd, lat, from, rest, obs),
+    ...enterBay(bay, fwd, lat, from, rest, obs, g),
   );
   return { blockId: block.id, container: move.c, to: move.to, steps };
 }
@@ -497,15 +540,53 @@ export function pickMobileUnit(
 /** Tinggi dek chassis truk — SAMA dengan TRUCK_DECK_TOP di RtgWorks. */
 export const RS_TRUCK_DECK = 1.45;
 
+/** Jarak terdekat titik asal RS ke tengah row terdepan: bumper (±3,05 m) + sela + setengah lebar kontainer. */
+export const RS_MIN_DIST = 4.9;
+
+/** Jangkauan terjauh alas spreader di depan titik asal RS pada ketinggian `bottom` (boom terpanjang). */
+export function rsMaxDx(bottom: number): number {
+  const { pivot, reach, pinDrop, hang, maxExt } = RS_BOOM;
+  const L = Math.hypot(reach + maxExt, pinDrop);
+  const vy = bottom + hang - pivot.y;
+  return pivot.x + Math.sqrt(Math.max(0, L * L - vy * vy));
+}
+
+/**
+ * Bay tempat truk berhenti bila dilayani RS: digeser RS_TRUCK_SHIFT bay dari
+ * bay kontainernya, supaya depan tumpukan di sisi lajur kosong untuk RS (truk
+ * rig ±7,6 m dari tengah dek + spreader RS ±3 m). null = blok terlalu pendek.
+ */
+export const RS_TRUCK_SHIFT = 3;
+export function rsTruckBay(block: Pick<YardBlock, 'slots'>, bay: number, size: 20 | 40): number | null {
+  const span = size === 40 ? 2 : 1;
+  for (const b of [bay + RS_TRUCK_SHIFT, bay - RS_TRUCK_SHIFT]) if (b >= 0 && b + span - 1 < block.slots) return b;
+  return null;
+}
+
+/**
+ * Tengah MUATAN di chassis dari pose truk (titik pose = kepala traktor,
+ * muatan loadBehind(size) di belakangnya — sama dengan loadAt di Traffic:
+ * 40ft memenuhi chassis, 20ft di depan tepat di belakang kepala truk).
+ */
+export function truckDeck(t: { x: number; z: number; ry: number }, size: number = 40): Pt {
+  const k = loadBehind(size);
+  return { x: t.x - Math.cos(t.ry) * k, z: t.z + Math.sin(t.ry) * k };
+}
+
+/** Jarak sepanjang blok minimum antara tengah dek truk dan bay yang dilayani dari sisi lajur. */
+const RS_TRUCK_CLEAR = 12;
+
 /**
  * Rencana RS untuk satu truk gate: R = ambil dari dek truk → taruh di tumpukan;
- * D = ambil dari tumpukan → taruh di dek truk.
+ * D = ambil dari tumpukan → taruh di dek truk. `truck` = TENGAH DEK truk
+ * (lihat truckDeck), bukan titik posenya.
  *
- * Truk berhenti di lajur layanan (satu sisi blok), jadi RS mendekati truk
- * dari LUAR lajur itu, dan mendekati tumpukan dari SISI SEBERANG blok — RS
- * tidak bisa berdiri di antara truk dan blok. Di antara keduanya RS memutari
- * ujung blok yang lebih dekat ke bay. Kontainer di row dalam dijangkau dengan
- * boom terpanjang dari row terdepan sisi seberang.
+ * RS mendekati truk dari luar lajur layanan, tegak lurus terhadapnya, dengan
+ * spreader tepat di atas dek. Tumpukan didekati dari sisi blok yang row
+ * terdepannya paling dekat ke kontainer (boom terjangkau), dan RS maju sampai
+ * RS_MIN_DIST bila row-nya dalam. Sisi lajur hanya dipakai bila truk tidak
+ * berdiri di depan bay itu (lihat rsTruckBay). Perjalanan ke sisi seberang
+ * dan pulang-pergi parkir lewat graf jalan.
  */
 export function planRsTruckJob(
   unit: RsUnit,
@@ -517,7 +598,7 @@ export function planRsTruckJob(
   roads: readonly LayoutRoad[] = [],
 ): RsJobPlan {
   const obs = obstacles(blocks, roads);
-  const len = block.slots * PITCH.teu;
+  const g = rsGraph(blocks, roads);
   const width = block.rows * PITCH.row;
   const [ox, oz] = aroundBlock(block, 0, 0);
   const o = { x: ox, z: oz };
@@ -533,22 +614,30 @@ export function planRsTruckJob(
   const vC = dot(sub({ x: cx, z: cz }, o), nL);
   const uT = dot(sub(truck, o), tU);
   const vT = dot(sub(truck, o), nL);
-  // Row terdepan di sisi seberang lajur, dan kedalaman kontainer dari sana.
-  const vFront = -(width / 2 - PITCH.row / 2);
-  const depth = Math.max(0, vC - vFront);
-  // Ujung blok yang dilewati: yang lebih dekat ke bay.
-  const e = uC >= 0 ? 1 : -1;
-  const uEnd = e * (len / 2 + 9);
 
   type Spot = { u: number; v0: number; o: 1 | -1; dx: number; bottom: number };
+  const bottom = topOfTier(c.tier);
+  const maxDx = rsMaxDx(bottom);
+  // Tumpukan dari sisi s (+1 = sisi lajur, −1 = seberang).
+  const stackSpot = (s: 1 | -1) => {
+    const vFront = s * (width / 2 - PITCH.row / 2);
+    const depth = Math.max(0, s * (vFront - vC));
+    const d0 = Math.max(RS_MIN_DIST, Math.min(RS_WORK_DIST, maxDx - depth));
+    const spot: Spot = { u: uC, v0: vFront + s * d0, o: s, dx: d0 + depth, bottom };
+    return { spot, ok: maxDx - depth >= RS_MIN_DIST - 0.01, depth };
+  };
+  const nearS = stackSpot(1);
+  const farS = stackSpot(-1);
+  const laneFree = Math.abs(uT - uC) >= RS_TRUCK_CLEAR;
+  const stack =
+    nearS.ok && laneFree ? nearS.spot : farS.ok ? farS.spot : laneFree && nearS.depth < farS.depth ? nearS.spot : farS.spot;
   const lane: Spot = { u: uT, v0: vT + RS_WORK_DIST, o: 1, dx: RS_WORK_DIST, bottom: RS_TRUCK_DECK + BOX.height };
-  const far: Spot = { u: uC, v0: vFront - RS_WORK_DIST, o: -1, dx: RS_WORK_DIST + depth, bottom: topOfTier(c.tier) };
   const work = (s: Spot) => P(s.u, s.v0);
   const pre = (s: Spot) => P(s.u, s.v0 + s.o * 5);
   const stageV = (s: Spot) => s.v0 + s.o * 9;
   const stage = (s: Spot) => P(s.u, stageV(s));
-  const src = flow === 'R' ? lane : far;
-  const dst = flow === 'R' ? far : lane;
+  const src = flow === 'R' ? lane : stack;
+  const dst = flow === 'R' ? stack : lane;
 
   const fwd = { x: Math.cos(unit.ry), z: -Math.sin(unit.ry) };
   const lat = { x: -fwd.z, z: fwd.x };
@@ -560,9 +649,18 @@ export function planRsTruckJob(
   const raise = rsReach(dst.dx, dst.bottom + 0.8);
   const place = rsReach(dst.dx, dst.bottom);
 
+  // Arah menyusur dari sumber: ke tujuan bila satu sisi; ke ujung blok yang
+  // lebih dekat bila harus memutar ke sisi seberang.
+  const same = src.o === dst.o;
+  const e = same ? (dst.u >= src.u ? 1 : -1) : src.u >= 0 ? 1 : -1;
+  const turnOut = P(src.u - e * 6, stageV(src) - src.o);
+  const leave = P(src.u + e * 2, stageV(src));
+  const arrive = P(dst.u - e * 6, stageV(dst));
+  const middle = same ? [] : roadPath(g, leave, P(dst.u + e * 6, stageV(dst)), obs);
+  const approach = same ? arrive : P(dst.u + e * 6, stageV(dst));
+
   const out = leaveBay(bay, fwd, lat, stage(src), rest);
   const lane0 = add(out.end, out.travel, 4);
-  const turnOut = P(src.u - e * 6, stageV(src) - src.o);
   // Pulang lewat sisi yang mengarah ke parkir.
   const eR = dot(sub(bay, o), tU) >= 0 ? 1 : -1;
   const back = P(dst.u - eR * 6, stageV(dst));
@@ -570,20 +668,15 @@ export function planRsTruckJob(
 
   const steps: RsStep[] = [
     out.step,
-    { kind: 'drive', reverse: false, pose: rest, pts: [out.end, lane0, ...lRoute(obs, lane0, stage(src)), stage(src), pre(src), work(src)] },
+    { kind: 'drive', reverse: false, pose: rest, pts: [out.end, lane0, ...roadPath(g, lane0, stage(src), obs), stage(src), pre(src), work(src)] },
     { kind: 'boom', from: rest, to: grab, dur: 2.6 },
     { kind: 'boom', from: grab, to: grab, dur: 0.6, event: 'grab' },
     { kind: 'boom', from: grab, to: lift, dur: 1.2 },
+    // Mundur lurus dulu (kontainer masih tinggi, menjauhi tumpukan/truk), baru turun.
     { kind: 'drive', reverse: true, pose: lift, pts: [work(src), pre(src)] },
     { kind: 'boom', from: lift, to: carry, dur: 1.8 },
     { kind: 'drive', reverse: true, pose: carry, pts: [pre(src), turnOut] },
-    // Menyusur sisi blok, memutari ujungnya, lalu menghadap tujuan.
-    {
-      kind: 'drive',
-      reverse: false,
-      pose: carry,
-      pts: [turnOut, P(src.u + e * 2, stageV(src)), P(uEnd, stageV(src)), P(uEnd, stageV(dst)), P(dst.u + e * 6, stageV(dst)), stage(dst), pre(dst)],
-    },
+    { kind: 'drive', reverse: false, pose: carry, pts: [turnOut, leave, ...middle, approach, stage(dst), pre(dst)] },
     { kind: 'boom', from: carry, to: raise, dur: 2.2 },
     { kind: 'drive', reverse: false, pose: raise, pts: [pre(dst), work(dst)] },
     { kind: 'boom', from: raise, to: place, dur: 1.4 },
@@ -591,7 +684,7 @@ export function planRsTruckJob(
     { kind: 'boom', from: place, to: rest, dur: 2.2 },
     { kind: 'drive', reverse: true, pose: rest, pts: [work(dst), pre(dst), back] },
     { kind: 'drive', reverse: false, pose: rest, pts: [back, from] },
-    ...enterBay(bay, fwd, lat, from, rest, obs),
+    ...enterBay(bay, fwd, lat, from, rest, obs, g),
   ];
   return { blockId: block.id, container: c, to: c, steps };
 }

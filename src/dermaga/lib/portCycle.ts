@@ -31,6 +31,8 @@ export type Load = { no: string; color: string; size: 20 | 40; ctr?: YardContain
  * Truk berhenti dengan KONTAINER-nya — bukan traktornya — tepat di bay.
  */
 export const LOAD_BEHIND = BOX.len40 / 2 - 1.3;
+/** Sama, menurut ukuran: 20ft duduk di DEPAN chassis, tepat di belakang kepala truk. */
+export const loadBehind = (size: number): number => (size === 40 ? BOX.len40 : BOX.len20) / 2 - 1.3;
 
 export type Leg =
   | { kind: 'drive'; route: Route; dur: number; load: Load }
@@ -88,12 +90,12 @@ export class CycleBuilder {
     this.pos = to;
   }
   /** Masuk dermaga lewat ujung barat, melaju ke timur sampai titik henti. */
-  quayIn(stop: Pt, load: Load): boolean {
+  quayIn(stop: Pt, load: Load, size: 20 | 40 = 40): boolean {
     const entry = this.net.quayEntry;
     if (!entry) return this.drive(stop, load);
     if (!this.drive(entry, load)) return false;
     // Kontainer (bukan traktor) tepat di bawah spreader STS.
-    this.straight({ x: Math.max(stop.x + LOAD_BEHIND, entry.x), z: entry.z }, load);
+    this.straight({ x: Math.max(stop.x + loadBehind(size), entry.x), z: entry.z }, load);
     return true;
   }
   /** Lanjut ke timur sampai ujung keluar dermaga. */
@@ -119,7 +121,8 @@ export class CycleBuilder {
    *   sumbu ini — lurus di lajur layanan, di bawah portal RTG — tidak miring
    *   mengikuti arah datangnya rute. Arah majunya dipilih searah datangnya.
    */
-  toStop(stop: Pt, aisle: Pt, load: Load, axis?: Pt): boolean {
+  toStop(stop: Pt, aisle: Pt, load: Load, axis?: Pt, size: 20 | 40 = 40): boolean {
+    const behind = loadBehind(size);
     const probe = driveRoute(this.net, this.exitTo ?? this.pos, aisle, this.legs.length ? this.ry : undefined);
     if (!probe) return false;
     const h = endHeading(probe);
@@ -131,13 +134,13 @@ export class CycleBuilder {
     }
     const at = (p: Pt, k: number): Pt => ({ x: p.x + ux * k, z: p.z + uz * k });
     // Titik acuan traktor: kontainernya (LOAD_BEHIND di belakang) tepat di bay.
-    const truck = at(stop, LOAD_BEHIND);
+    const truck = at(stop, behind);
     // Jalan lorong → belok masuk → lurus sejajar blok ±16 m sampai titik henti.
-    if (!this.drive(at(aisle, LOAD_BEHIND - 28), load)) return false;
+    if (!this.drive(at(aisle, behind - 28), load)) return false;
     this.straight(at(truck, -16), load);
     this.straight(truck, load);
     this.exitTo = at(truck, 9);
-    this.exitTo2 = [at(aisle, LOAD_BEHIND + 24), at(aisle, LOAD_BEHIND + 30)];
+    this.exitTo2 = [at(aisle, behind + 24), at(aisle, behind + 30)];
     return true;
   }
   drive(to: Pt, load: Load): boolean {

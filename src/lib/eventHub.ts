@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import tls from 'node:tls';
 import mqtt, { type MqttClient } from 'mqtt';
-import { normalizeEvent, type LiveEvent } from './liveEvents';
+import { toHubEvents, type HubEvent } from './hubEvents';
+import type { LiveEvent } from './liveEvents';
+import type { EquipmentStatus } from './tosMessage';
 
 /**
  * Hub kejadian di SERVER: satu tempat semua kejadian masuk, lalu disiarkan ke
@@ -21,7 +23,7 @@ import { normalizeEvent, type LiveEvent } from './liveEvents';
  * melupakan yang lama.
  */
 
-type Listener = (e: LiveEvent) => void;
+type Listener = (e: HubEvent) => void;
 
 export type HubStatus = {
   mqtt: 'off' | 'connecting' | 'connected' | 'reconnecting' | 'error';
@@ -37,8 +39,15 @@ type Hub = {
   listeners: Set<Listener>;
   client: MqttClient | null;
   status: HubStatus;
-  /** Beberapa kejadian terakhir, untuk peramban yang baru terhubung. */
+  /** Beberapa kejadian gate terakhir, untuk peramban yang baru terhubung. */
   recent: LiveEvent[];
+  /**
+   * Status terakhir tiap alat (pesan TOS login/logout/standby), per kode.
+   * Tidak ada tabelnya di database — hanya dari pesan, jadi disimpan di sini
+   * dan dikirim utuh ke peramban yang baru terhubung. Hilang saat server
+   * dimulai ulang.
+   */
+  equipment: Map<string, EquipmentStatus>;
 };
 
 const g = globalThis as unknown as { yardEventHub?: Hub };
@@ -58,20 +67,27 @@ function hub(): Hub {
         lastError: null,
       },
       recent: [],
+      equipment: new Map(),
     };
   }
+  // Hub dari versi lama (Next.js dev tidak me-reset globalThis): lengkapi.
+  g.yardEventHub.equipment ??= new Map();
   return g.yardEventHub;
 }
 
 const RECENT_MAX = 50;
 
 /** Menyiarkan satu kejadian ke semua peramban yang terhubung. */
-export function publish(e: LiveEvent) {
+export function publish(e: HubEvent) {
   const h = hub();
   h.status.received++;
   h.status.lastAt = new Date().toISOString();
-  h.recent.push(e);
-  if (h.recent.length > RECENT_MAX) h.recent.splice(0, h.recent.length - RECENT_MAX);
+  if (e.type === 'trip') {
+    h.recent.push(e.e);
+    if (h.recent.length > RECENT_MAX) h.recent.splice(0, h.recent.length - RECENT_MAX);
+  } else if (e.type === 'equipment') {
+    h.equipment.set(e.e.code, e.e);
+  }
   for (const l of h.listeners) {
     try {
       l(e);
@@ -95,6 +111,17 @@ export function subscribe(l: Listener) {
 
 export const hubStatus = (): HubStatus => ({ ...hub().status });
 export const recentEvents = (): LiveEvent[] => [...hub().recent];
+export const equipmentStatuses = (): EquipmentStatus[] => [...hub().equipment.values()];
+
+/**
+ * Pesan mentah (MQTT atau POST) → kejadian hub, disiarkan. Mengembalikan
+ * kejadian yang diterima; kosong = pesan tidak dikenali.
+ */
+export function ingestRaw(raw: unknown): HubEvent[] {
+  const evs = toHubEvents(raw);
+  for (const e of evs) publish(e);
+  return evs;
+}
 
 /**
  * Menyambung ke broker HiveMQ saat pertama kali ada yang mendengarkan — bukan
@@ -172,12 +199,8 @@ function ensureMqtt() {
       h.status.lastError = 'message is not JSON';
       return;
     }
-    // Satu pesan boleh berisi satu kejadian atau sekumpulan kejadian.
-    const items = Array.isArray(raw) ? raw : [raw];
-    for (const it of items) {
-      const e = normalizeEvent(it);
-      if (e) publish(e);
-      else h.status.lastError = 'message without a container number ignored';
-    }
+    // Satu pesan boleh berisi satu kejadian atau sekumpulan kejadian; pesan
+    // TOS (`act`) atau format gate lama.
+    if (ingestRaw(raw).length === 0) h.status.lastError = 'message not recognized (no container number or unknown act)';
   });
 }

@@ -1,17 +1,19 @@
 import { NextResponse } from 'next/server';
-import { hubStatus, publish, recentEvents, subscribe } from '@/lib/eventHub';
-import { normalizeEvent } from '@/lib/liveEvents';
+import { equipmentStatuses, hubStatus, ingestRaw, recentEvents, subscribe } from '@/lib/eventHub';
 
 /**
- * Aliran kejadian gate ke peramban.
+ * Aliran kejadian ke peramban: gate, status alat, angkatan STS, lapangan.
  *
- * GET  — Server-Sent Events. Begitu tersambung, peramban menerima status hub
- *        lalu setiap kejadian baru; ping tiap 20 detik menjaga proxy tidak
- *        memutus koneksi yang sepi.
- * POST — menyuntikkan satu kejadian (atau daftar kejadian) dari luar broker:
- *        aplikasi lain, skrip uji, atau trigger. Bentuknya sama dengan pesan
- *        MQTT (lihat normalizeEvent). Kalau EVENTS_SECRET diisi di .env,
- *        header `x-events-secret` harus cocok.
+ * GET  — Server-Sent Events. Begitu tersambung, peramban menerima status hub,
+ *        status semua alat yang diketahui (`equipment`), kejadian gate yang
+ *        baru lewat (`recent`), lalu setiap kejadian baru menurut jenisnya:
+ *        `trip`, `equipment`, `vessel`, `yard` (lihat hubEvents.ts). Ping
+ *        tiap 20 detik menjaga proxy tidak memutus koneksi yang sepi.
+ * POST — menyuntikkan satu pesan (atau daftar) dari luar broker: aplikasi
+ *        lain, skrip uji, atau trigger. Bentuknya sama dengan pesan MQTT:
+ *        pesan TOS (`act` + `data1`, lihat tosMessage.ts) atau format gate
+ *        (normalizeEvent). Kalau EVENTS_SECRET diisi di .env, header
+ *        `x-events-secret` harus cocok.
  */
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -28,9 +30,11 @@ export async function GET() {
       send('status', hubStatus());
       // Kejadian yang baru saja lewat, supaya peramban yang terlambat masuk
       // tidak mulai dari layar kosong.
+      for (const s of equipmentStatuses()) send('equipment', s);
       for (const e of recentEvents()) send('recent', e);
-
-      const unsub = subscribe((e) => send('trip', e));
+      // Angkatan STS / lapangan yang sudah lewat TIDAK diulang: isi kapal dan
+      // lapangan sesudahnya sudah terbaca dari database.
+      const unsub = subscribe((e) => send(e.type, e.type === 'trip' || e.type === 'equipment' ? e.e : e.m));
       const ping = setInterval(() => {
         try {
           controller.enqueue(enc.encode(`: ping\n\n`));
@@ -71,18 +75,10 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: 'body is not JSON' }, { status: 400 });
   }
-  const items = Array.isArray(raw) ? raw : [raw];
-  const accepted = [];
-  for (const it of items) {
-    const e = normalizeEvent(it);
-    if (e) {
-      publish(e);
-      accepted.push(e);
-    }
-  }
+  const accepted = ingestRaw(raw);
   if (accepted.length === 0) {
     return NextResponse.json(
-      { error: 'no valid events — at least ctrNo / CTR_NO is required' },
+      { error: 'no valid events — a TOS message (act + data1) or a gate event with ctrNo / CTR_NO is required' },
       { status: 400 },
     );
   }

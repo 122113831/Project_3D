@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { useEquipmentPanel } from '@/store/useEquipmentPanel';
+import { EquipmentStatusLine } from '../EquipmentStatusBadge';
 import { nf } from '../ui';
 import { StatusChip, equipmentType } from './EquipmentWorkCard';
 import { Bar, fmt } from './parts';
@@ -49,6 +50,8 @@ export function PeekCard({ code, type }: { code: string; type: string }) {
           ✕
         </button>
       </div>
+      {/* Login / standby / logout dari pesan TOS (MQTT). */}
+      <EquipmentStatusLine code={code} />
 
       {!work && !error && (
         <div className="mt-2.5 space-y-2" aria-busy="true" aria-label="Loading">

@@ -2,44 +2,57 @@ import * as THREE from 'three';
 import { PITCH } from '@/lib/constants';
 import type { YardBlock } from '@/lib/types';
 import { inputActive } from '@/lib/modelWarmup';
-import { LOD_MAX_CONTAINERS, LOD_SLACK, selectNear, type RankedChunk } from '@/lib/lodBudget';
 
 /**
- * Registry level-of-detail per POTONGAN blok (lihat src/lib/lodBudget.ts).
+ * Registry level-of-detail per blok.
  *
  * Aset GLB kontainer 8.379 segitiga dan tank 78.630. Dipakai untuk seluruh
  * lapangan sekaligus itu ratusan juta segitiga per frame — tidak ada GPU yang
- * sanggup. Jadi kontainer jauh tetap memakai geometri prosedural (~200-320
- * segitiga) dan hanya potongan blok terdekat yang naik ke model penuh, sampai
- * jumlah kontainernya mencapai LOD_MAX_CONTAINERS — berapa pun isi yard-nya.
+ * sanggup. Jadi blok yang jauh tetap memakai geometri prosedural (~200-320
+ * segitiga) dan hanya blok di sekitar kamera yang naik ke model penuh.
  *
- * Pergantiannya cuma mengubah `visible` group potongan dekat dan bendera
- * sembunyi instance di layer jauh (lihat setFar). Tidak ada geometri yang
- * dibuat ulang dan matriks tidak di-upload ulang saat kamera bergerak.
+ * Pergantiannya cuma mengubah flag `visible` pada dua group yang SAMA-SAMA
+ * sudah punya matriks instance-nya. Tidak ada geometri yang dibuat ulang dan
+ * tidak ada buffer yang di-upload ulang saat kamera bergerak.
  */
 export type LodEntry = {
-  /** Kunci potongan (blok#potongan). Anggaran dihitung per kunci. */
+  /** Kode blok. Anggaran dihitung per blok, bukan per group. */
   key: string;
-  /** Jumlah kontainer entri ini di potongannya. */
-  count: number;
-  /** Group model detail potongan ini (untuk satu kelompok livery). */
   near: THREE.Object3D;
-  /** Tampilkan / sembunyikan kontainer potongan ini di layer jauh. */
-  setFar: (visible: boolean) => void;
-  /**
-   * Model detail potongan ini sudah dipasang dan shadernya siap. Potongan
-   * dipasang saat PERTAMA kali terpilih (request), bukan saat data dimuat —
-   * memasang semuanya di awal terukur menambah macet muat yard penuh ±1 dtk.
-   */
-  ready: boolean;
-  request: () => void;
+  far: THREE.Object3D;
   bounds: THREE.Box3;
 };
 
 const registry = new Set<LodEntry>();
 
-/** Jarak kamera ke kotak potongan (meter) di mana model penuh mulai dipertimbangkan. */
+/** Jarak kamera ke kotak blok (meter) di mana model penuh mulai dipertimbangkan. */
 export const LOD_DISTANCE = 240;
+
+/**
+ * Batas keras jumlah blok bermodel penuh.
+ *
+ * Ambang jarak saja tidak cukup. Blok panjangnya 256 m dan barisnya cuma
+ * berjarak 43 m, jadi kamera setinggi 30 m di tengah lapangan punya HAMPIR
+ * SELURUH 30 blok dalam radius 240 m — tepat skenario ratusan juta segitiga
+ * yang mau dihindari. Anggaran inilah yang benar-benar mengunci biayanya.
+ *
+ * Angkanya harus disetel ulang tiap kali aset GP diganti — ini pernah
+ * dilupakan dan hasilnya seluruh lapangan nyaris menyala berbarengan. Blok
+ * terpadat pada preset Normal berisi 460 kontainer; dengan aset GP 8.379
+ * segitiga satu blok penuh ~6 juta segitiga, jadi empat blok ~24 juta. (Aset
+ * GP 32.456 segitiga yang sempat dipakai memaksa angka ini turun ke dua.)
+ */
+export const LOD_MAX_BLOCKS = 4;
+
+/**
+ * Blok yang sudah detail baru diturunkan kalau peringkatnya jatuh sejauh ini
+ * di bawah anggaran. Tanpa histeresis, blok yang jaraknya nyaris sama akan
+ * bertukar peringkat tiap frame saat kamera diorbit dan geometrinya berkedip.
+ *
+ * Ditahan di 1: tiap peringkat tambahan berarti satu blok ~6 juta segitiga
+ * lagi yang boleh ikut menyala, jadi kasus terburuknya lima blok ~30 juta.
+ */
+const HYSTERESIS = 1;
 
 /** Paling banyak sekian kelompok naik ke level dekat dalam satu frame. */
 export const PROMOTE_PER_FRAME = 16;
@@ -62,28 +75,8 @@ export function registerLod(entry: LodEntry) {
   };
 }
 
-type Agg = { d: number; count: number; near: boolean; inView: boolean };
-const agg = new Map<string, Agg>();
-const ranked: RankedChunk[] = [];
-const frustum = new THREE.Frustum();
-const viewProj = new THREE.Matrix4();
-const forward = new THREE.Vector3();
-const focus = new THREE.Vector3();
-
-/** Titik fokus paling jauh sekian meter dari kamera (kamera hampir mendatar). */
-const FOCUS_MAX = 120;
-
-/**
- * Titik yang sedang dilihat: tempat arah pandang kamera menyentuh tanah
- * (biasanya juga titik putar orbit), dibatasi FOCUS_MAX. Detail mengikuti
- * titik ini, bukan kotak terdekat ke lensa — di yard penuh 300 kontainer
- * hanya ±10 slot satu blok, dan kotak terdekat ke lensa ada di pojok layar.
- */
-function focusPoint(camera: THREE.Camera, out: THREE.Vector3) {
-  camera.getWorldDirection(forward);
-  const t = forward.y < -1e-3 ? Math.min(FOCUS_MAX, -camera.position.y / forward.y) : FOCUS_MAX;
-  return out.copy(camera.position).addScaledVector(forward, t);
-}
+const distances = new Map<string, number>();
+const ranked: string[] = [];
 
 /** Posisi kamera terakhir yang dilihat updateLod (untuk prioritas pembangunan model). */
 const lastCamera = new THREE.Vector3(Number.NaN, 0, 0);
@@ -105,107 +98,33 @@ export function blockPriority(block: YardBlock): () => number {
 }
 
 /**
- * Potongan yang boleh detail untuk sebuah pandangan kamera. Potongan yang
- * TERLIHAT didahulukan: urutan jarak saja menghabiskan anggaran untuk blok di
- * bawah / di belakang kamera (kamera rendah di atas blok tetangga) — terukur
- * 270 kontainer detail di luar layar sementara kontainer di depan kamera tetap
- * kotak sederhana. Di antara yang terlihat, yang terdekat ke titik fokus.
- */
-function chooseFor(camera: THREE.Camera): Set<string> {
-  viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-  frustum.setFromProjectionMatrix(viewProj);
-  focusPoint(camera, focus);
-  agg.clear();
-  for (const entry of registry) {
-    // Jarak ke kamera menentukan BOLEH tidaknya detail (LOD_DISTANCE).
-    const dCam = entry.bounds.distanceToPoint(camera.position);
-    if (dCam >= LOD_DISTANCE) continue;
-    const d = entry.bounds.distanceToPoint(focus);
-    const a = agg.get(entry.key);
-    if (!a) agg.set(entry.key, { d, count: entry.count, near: entry.near.visible, inView: frustum.intersectsBox(entry.bounds) });
-    else {
-      if (d < a.d) a.d = d;
-      a.count += entry.count;
-      a.near ||= entry.near.visible;
-    }
-  }
-
-  ranked.length = 0;
-  for (const [key, a] of agg) ranked.push({ key, count: a.count, near: a.near });
-  ranked.sort((x, y) => {
-    const ax = agg.get(x.key)!;
-    const ay = agg.get(y.key)!;
-    return ax.inView === ay.inView ? ax.d - ay.d : ax.inView ? -1 : 1;
-  });
-  return selectNear(ranked, LOD_MAX_CONTAINERS, LOD_SLACK);
-}
-
-/**
- * Cara memilih yang detail:
- * - 'budget' (terminal): potongan terlihat & terdekat ke titik fokus sampai
- *   ±300 kontainer (chooseFor).
- * - 'blocks' (depo): cara lama — 4 BLOK terdekat ke kamera, semua model
- *   detailnya disiapkan sejak dimuat. Depo kecil; atas permintaan pengguna
- *   (2026-12-07) depo kembali ke cara ini karena detailnya terasa telat.
- */
-export type LodMode = 'budget' | 'blocks';
-let mode: LodMode = 'budget';
-export function setLodMode(m: LodMode) {
-  mode = m;
-}
-
-/** Mode 'blocks': sekian blok terdekat naik ke detail. */
-export const LOD_MAX_BLOCKS = 4;
-/** Blok yang sudah detail baru turun kalau peringkatnya lewat LOD_MAX_BLOCKS + ini. */
-const BLOCK_HYSTERESIS = 1;
-const blockDist = new Map<string, number>();
-const blockNear = new Map<string, boolean>();
-const chosenBlocks = new Set<string>();
-
-function chooseBlocks(camera: THREE.Camera): Set<string> {
-  blockDist.clear();
-  blockNear.clear();
-  for (const entry of registry) {
-    const d = entry.bounds.distanceToPoint(camera.position);
-    const cur = blockDist.get(entry.key);
-    if (cur === undefined || d < cur) blockDist.set(entry.key, d);
-    blockNear.set(entry.key, (blockNear.get(entry.key) ?? false) || entry.near.visible);
-  }
-  const keys = [...blockDist.keys()].filter((k) => blockDist.get(k)! < LOD_DISTANCE);
-  keys.sort((a, b) => blockDist.get(a)! - blockDist.get(b)!);
-  chosenBlocks.clear();
-  keys.forEach((k, rank) => {
-    if (rank < (blockNear.get(k) ? LOD_MAX_BLOCKS + BLOCK_HYSTERESIS : LOD_MAX_BLOCKS)) chosenBlocks.add(k);
-  });
-  return chosenBlocks;
-}
-
-/**
- * @returns true kalau ada potongan yang berganti level — pemanggil perlu
- * meminta frame baru karena frameloop="demand".
+ * @returns true kalau ada blok yang berganti level — pemanggil perlu meminta
+ * frame baru karena frameloop="demand".
  */
 export function updateLod(camera: THREE.Camera): boolean {
   lastCamera.copy(camera.position);
-  const chosen = mode === 'blocks' ? chooseBlocks(camera) : chooseFor(camera);
+  distances.clear();
+  for (const entry of registry) {
+    const d = entry.bounds.distanceToPoint(camera.position);
+    const current = distances.get(entry.key);
+    if (current === undefined || d < current) distances.set(entry.key, d);
+  }
+
+  ranked.length = 0;
+  for (const [key, d] of distances) if (d < LOD_DISTANCE) ranked.push(key);
+  ranked.sort((a, b) => distances.get(a)! - distances.get(b)!);
 
   let changed = false;
   let promoted = 0;
-  // Kamera sedang digerakkan: potongan baru tidak dinaikkan ke detail dulu
-  // (tetap kotak sederhana); begitu input berhenti, yang tertunda langsung
-  // naik. `changed = true` membuat frame berikutnya diminta, jadi penundaan
-  // ini pasti dituntaskan walau frameloop "demand".
+  // Kamera sedang digerakkan: blok baru tidak dinaikkan ke detail dulu (tetap
+  // kotak sederhana); begitu input berhenti, yang tertunda langsung naik.
+  // `changed = true` membuat frame berikutnya diminta, jadi penundaan ini
+  // pasti dituntaskan walau frameloop "demand".
   const hold = inputActive();
   for (const entry of registry) {
-    const near = chosen.has(entry.key);
-    if (near && !entry.ready) {
-      // Belum dipasang: minta dipasang; potongan tetap kotak sederhana
-      // sampai siap (yang memasang memanggil invalidate saat selesai).
-      // Diminta langsung, tidak dicicil dan tidak disiapkan lebih awal
-      // saat kamera terbang: keduanya terukur (2026-12-07) menambah
-      // hentakan saat terbang atau membuat detail lebih telat.
-      entry.request();
-      continue;
-    }
+    const rank = ranked.indexOf(entry.key);
+    const budget = entry.near.visible ? LOD_MAX_BLOCKS + HYSTERESIS : LOD_MAX_BLOCKS;
+    const near = rank >= 0 && rank < budget;
     if (entry.near.visible === near) continue;
     if (near && hold) {
       changed = true;
@@ -213,9 +132,9 @@ export function updateLod(camera: THREE.Camera): boolean {
     }
     if (near) {
       // Kenaikan ke level dekat DICICIL. Tiap kelompok yang pertama kali
-      // tampak berarti buffer instance + VAO baru di GPU; ratusan mesh
-      // sekaligus dalam satu frame terukur menghentak 0,2–0,3 dtk. Sisanya
-      // naik di frame berikut (changed = true meminta frame lagi).
+      // tampak berarti buffer instance + VAO baru di GPU; empat blok (ratusan
+      // mesh) sekaligus dalam satu frame terukur menghentak 0,2–0,3 dtk.
+      // Sisanya naik di frame berikut (changed = true meminta frame lagi).
       // Penurunan tidak dibatasi: itu hanya menyembunyikan.
       if (promoted >= PROMOTE_PER_FRAME) {
         changed = true;
@@ -224,7 +143,7 @@ export function updateLod(camera: THREE.Camera): boolean {
       promoted += 1;
     }
     entry.near.visible = near;
-    entry.setFar(!near);
+    entry.far.visible = !near;
     changed = true;
   }
   return changed;

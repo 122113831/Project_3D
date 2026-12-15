@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useYard } from '@/store/useYard';
 import { isWarming } from '@/lib/modelWarmup';
+import { initialDpr, stepDpr, stepIdle, type DprState } from '@/lib/adaptiveDpr';
 
 /**
  * Mengambil angka renderer apa adanya: draw call, triangle, dan FPS nyata.
@@ -11,13 +12,6 @@ import { isWarming } from '@/lib/modelWarmup';
  * Panel ini sengaja ditampilkan — inti proyek ini adalah menunjukkan bahwa
  * puluhan ribu kontainer tetap berada di kisaran puluhan draw call.
  */
-/**
- * Ambang di sekitar anggaran 60 fps (16,7 ms). Sengaja diberi jarak: kalau
- * naik-turun tepat di angka anggaran, dpr akan berubah tiap setengah detik.
- */
-const TOO_SLOW_MS = 20;
-const FAST_ENOUGH_MS = 12;
-const MIN_DPR = 0.6;
 
 export function PerfProbe() {
   const gl = useThree((s) => s.gl);
@@ -25,8 +19,10 @@ export function PerfProbe() {
   const viewport = useThree((s) => s.viewport);
   const setPerf = useYard((s) => s.setPerf);
   const adaptive = useYard((s) => s.options.adaptive);
-  const dpr = useRef(0);
-  const streak = useRef(0);
+  // Aturan naik-turun dpr: lihat src/lib/adaptiveDpr.ts.
+  const dpr = useRef<DprState | null>(null);
+  /** Interval refresh layar: jeda frame tercepat yang terlihat, paling lambat 60 Hz (16,7 ms). */
+  const refresh = useRef(16.7);
   const frames = useRef(0);
   const last = useRef({ calls: 0, triangles: 0, programs: 0 });
   const gaps = useRef<number[]>([]);
@@ -87,30 +83,28 @@ export function PerfProbe() {
       // dikali dpr, dan render perangkat lunak yang biayanya nyaris seluruhnya
       // per piksel. Kalau hambatannya CPU, angka ini tidak akan bergerak
       // banyak — dan itu sendiri sudah jadi petunjuk.
-      if (dpr.current === 0) dpr.current = viewport.dpr;
-      if (adaptive && isWarming()) streak.current = 0;
+      if (!dpr.current) dpr.current = initialDpr(viewport.dpr);
+      // Median, bukan frame tercepat: dua frame bisa berjarak 8 ms hanya karena
+      // frame sebelumnya terlambat, dan angka itu akan membuat "lancar" mustahil.
+      if (g.length >= 5) refresh.current = Math.max(4, Math.min(refresh.current, frameMs));
+      if (adaptive && isWarming()) dpr.current = { ...dpr.current, streak: 0 };
       else if (adaptive && g.length >= 5) {
-        const want = frameMs > TOO_SLOW_MS ? -1 : frameMs < FAST_ENOUGH_MS ? 1 : 0;
-        // Butuh dua jendela berturut-turut ke arah yang sama sebelum bertindak:
-        // mengubah dpr berarti mengalokasi ulang framebuffer, dan kalau
-        // bolak-balik tiap setengah detik justru itu yang bikin tersendat.
-        streak.current = want === 0 ? 0 : streak.current > 0 === want > 0 ? streak.current + want : want;
-        if (Math.abs(streak.current) >= 2) {
-          const max = Math.min(2, window.devicePixelRatio || 1.5);
-          const next = Math.min(max, Math.max(MIN_DPR, dpr.current * (want < 0 ? 0.85 : 1.1)));
-          if (Math.abs(next - dpr.current) > 0.02) {
-            dpr.current = next;
-            setDpr(next);
-          }
-          streak.current = 0;
-        }
+        const max = Math.min(2, window.devicePixelRatio || 1.5);
+        const prevDpr = dpr.current.dpr;
+        dpr.current = stepDpr(dpr.current, frameMs, refresh.current, performance.now(), max);
+        if (dpr.current.dpr !== prevDpr) setDpr(dpr.current.dpr);
+      } else if (adaptive && g.length === 0 && !isWarming()) {
+        // Layar diam: naikkan resolusi supaya tulisan tajam saat dibaca.
+        const prevDpr = dpr.current.dpr;
+        dpr.current = stepIdle(dpr.current, performance.now(), Math.min(2, window.devicePixelRatio || 1.5));
+        if (dpr.current.dpr !== prevDpr) setDpr(dpr.current.dpr);
       }
 
       setPerf({
         fps: frames.current * 2,
         frameMs,
         renderer,
-        dpr: dpr.current || viewport.dpr,
+        dpr: dpr.current?.dpr ?? viewport.dpr,
         ...last.current,
       });
       frames.current = 0;

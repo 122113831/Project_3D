@@ -7,12 +7,15 @@ import {
   RS_TRUCK_DECK,
   RS_WORK_DIST,
   rsSpreaderBottom,
+  rsTruckBay,
+  truckDeck,
   wantsMobile,
   type RsStep,
   type RsUnit,
 } from '../src/lib/rsPlan';
 import type { YardBlock, YardContainer } from '../src/lib/types';
 import { aroundBlock, containerPosition } from '../src/lib/yard';
+import { LOAD_BEHIND } from '../src/lib/roadGraph';
 
 const unit = (key: string, code: string): RsUnit => ({ key, code, x: 175, z: 175, ry: Math.PI });
 
@@ -123,4 +126,64 @@ describe('rencana RS untuk truk gate', () => {
       }
     }
   });
+});
+
+describe('RS tepat di tumpukan dan di dek truk (putar ulang depo)', () => {
+  const blk = {
+    id: 'B', originX: -7.5, originZ: 64.5, slots: 20, slotStep: 2, rows: 6, tiers: 7, rot: 0,
+    truckLane: 'L', slotStart: 'L', containers: [],
+  } as unknown as YardBlock;
+  const width = blk.rows * PITCH.row;
+
+  it('truckDeck: tengah dek 4,8 m di belakang kepala truk', () => {
+    const d = truckDeck({ x: 10, z: 5, ry: 0 });
+    expect(d.x).toBeCloseTo(10 - LOAD_BEHIND);
+    expect(d.z).toBeCloseTo(5);
+  });
+
+  it('truckDeck 20ft: muatan di depan chassis, tepat di belakang kepala truk', () => {
+    const d = truckDeck({ x: 10, z: 5, ry: 0 }, 20);
+    // Muka depan kontainer 1,3 m di depan titik pose, sama dengan 40ft.
+    expect(d.x + 6.06 / 2).toBeCloseTo(10 + 1.3);
+    expect(d.z).toBeCloseTo(5);
+  });
+
+  it('rsTruckBay menggeser truk 3 bay dan tetap di dalam blok', () => {
+    expect(rsTruckBay(blk, 5, 20)).toBe(8);
+    expect(rsTruckBay(blk, 18, 20)).toBe(15);
+    expect(rsTruckBay(blk, 17, 40)).toBe(14);
+    expect(rsTruckBay({ slots: 3 }, 1, 20)).toBeNull();
+  });
+
+  // Alas spreader saat grab/release, di dunia, dari titik akhir jalan terakhir.
+  const spreaderAt = (steps: RsStep[], i: number) => {
+    const d = steps.slice(0, i).reverse().find((x) => x.kind === 'drive');
+    const s = steps[i];
+    if (!d || d.kind !== 'drive' || s.kind !== 'boom') throw new Error('langkah');
+    const a = d.pts[d.pts.length - 2];
+    const b = d.pts[d.pts.length - 1];
+    const l = Math.hypot(b.x - a.x, b.z - a.z);
+    const sp = rsSpreaderBottom(s.from);
+    return { x: b.x + ((b.x - a.x) / l) * sp.dx, z: b.z + ((b.z - a.z) / l) * sp.dx, y: sp.y };
+  };
+
+  for (let row = 0; row < 6; row++) {
+    for (const flow of ['D', 'R'] as const) {
+      it(`${flow} row ${row + 1}: spreader tepat di atas kontainer dan tengah dek`, () => {
+        const c = { no: 'TEST0000001', size: 20, bay: 5, row, tier: 1 } as YardContainer;
+        const [cx, cy, cz] = containerPosition(blk, c);
+        const [tx] = containerPosition(blk, { ...c, bay: rsTruckBay(blk, 5, 20)! });
+        const [, tz] = aroundBlock(blk, 0, width / 2 + 3);
+        const plan = planRsTruckJob(unit('a', 'RS01'), blk, flow, c, { x: tx, z: tz }, [blk]);
+        const gi = plan.steps.findIndex((s) => s.kind === 'boom' && s.event === 'grab');
+        const ri = plan.steps.findIndex((s) => s.kind === 'boom' && s.event === 'release');
+        const stack = spreaderAt(plan.steps, flow === 'D' ? gi : ri);
+        const deck = spreaderAt(plan.steps, flow === 'D' ? ri : gi);
+        expect(Math.hypot(stack.x - cx, stack.z - cz)).toBeLessThan(0.15);
+        expect(stack.y).toBeCloseTo(cy + BOX.height / 2, 1);
+        expect(Math.hypot(deck.x - tx, deck.z - tz)).toBeLessThan(0.05);
+        expect(deck.y).toBeCloseTo(RS_TRUCK_DECK + BOX.height, 1);
+      });
+    }
+  }
 });

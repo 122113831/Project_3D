@@ -2,7 +2,11 @@
 
 import { useEffect } from 'react';
 import type { LiveEvent } from '@/lib/liveEvents';
-import { fetchGateTrips } from '@/lib/yardApi';
+import { emitVesselMove, emitYardMove, onYardMove, recallContainer, rememberContainer } from '@/lib/liveBus';
+import { yardMoveResult } from '@/lib/tosYard';
+import type { EquipmentStatus, VesselMove, YardMove } from '@/lib/tosMessage';
+import { useEquipmentStatus } from '@/store/useEquipmentStatus';
+import { fetchContainer, fetchGateTrips } from '@/lib/yardApi';
 import { useTraffic } from '@/store/useTraffic';
 import { useYard } from '@/store/useYard';
 
@@ -28,6 +32,27 @@ import { useYard } from '@/store/useYard';
  */
 export function LiveFeed() {
   const source = useYard((s) => s.source);
+
+  // Pesan TOS lapangan tanpa truk: stackDisc (muncul di blok), unstackLoad
+  // (diangkat dari blok). Lihat lib/tosYard.
+  useEffect(
+    () =>
+      onYardMove(async (m) => {
+        const yard = useYard.getState();
+        const no = m.ctrNo.trim().toUpperCase();
+        const inYard = yard.data?.blocks.flatMap((b) => b.containers).find((c) => c.no.trim().toUpperCase() === no) ?? null;
+        let known = recallContainer(no);
+        if (!known && m.act === 'stackDisc') known = await fetchContainer(no).catch(() => null);
+        const r = yardMoveResult(m, useYard.getState().data?.blocks ?? [], known, inYard);
+        if (r.kind === 'add') useYard.getState().addContainer(r.c);
+        else if (r.kind === 'remove') {
+          rememberContainer(r.c);
+          useYard.getState().removeContainer(r.c.no);
+        }
+        useTraffic.setState({ note: r.note });
+      }),
+    [],
+  );
 
   useEffect(() => {
     // Aliran langsung hanya berarti untuk lapangan sungguhan.
@@ -82,6 +107,18 @@ export function LiveFeed() {
     // `recent`: kejadian yang baru lewat sebelum peramban ini tersambung.
     es.addEventListener('recent', onTrip);
     es.addEventListener('trip', onTrip);
+    // Pesan TOS: status alat (juga status semua alat yang diketahui server
+    // saat tersambung), angkatan STS, dan kontainer masuk/keluar blok.
+    const read = <T,>(fn: (m: T) => void) => (ev: Event) => {
+      try {
+        fn(JSON.parse((ev as MessageEvent).data) as T);
+      } catch {
+        setLive({ error: 'event message could not be read' });
+      }
+    };
+    es.addEventListener('equipment', read<EquipmentStatus>((e) => useEquipmentStatus.getState().apply(e)));
+    es.addEventListener('vessel', read<VesselMove>(emitVesselMove));
+    es.addEventListener('yard', read<YardMove>(emitYardMove));
 
     return () => {
       alive = false;

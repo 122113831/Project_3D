@@ -160,6 +160,11 @@ type TrafficState = {
   replayDay: (day: string, scale: number) => Promise<void>;
   /** Jam rekaman saat memutar ulang satu hari; null kalau tidak sedang. */
   dayClock: { day: string; real: number; startedAt: number; scale: number; done: number; total: number } | null;
+  /**
+   * Putar ulang satu tanggal: kontainer di slot ASLI menurut HISTORY_CONTAINER,
+   * per id perjalanan. Traffic memakainya sebelum slot perkiraan.
+   */
+  history: Record<string, YardContainer>;
   stop: () => void;
 };
 
@@ -352,6 +357,7 @@ export const useTraffic = create<TrafficState>((set, get) => ({
    * dev cuma belasan detik, tapi di lapangan sungguhan bisa berjam-jam.
    */
   dayClock: null,
+  history: {},
   replayDay: async (day, scale) => {
     get().stop();
     set({ replaying: true, note: `Reading GATE_HIST ${day}…`, skipped: {} });
@@ -368,9 +374,13 @@ export const useTraffic = create<TrafficState>((set, get) => ({
       return;
     }
     const total = plan.length;
+    const history: Record<string, YardContainer> = {};
+    for (const r of rows) if (r.history) history[tripId(r.jobNo, r.ctrNo)] = r.history;
+    const known = Object.keys(history).length;
     set({
       dayClock: { day, real: plan[0].real, startedAt: performance.now(), scale, done: 0, total },
-      note: `Replaying ${day}: ${rows.length} trips, ${scale}× faster.`,
+      history,
+      note: `Replaying ${day}: ${rows.length} trips (${known} with slot from HISTORY_CONTAINER), ${scale}× faster.`,
     });
     plan.forEach((p, i) =>
       timers.push(
@@ -443,6 +453,7 @@ export const useTraffic = create<TrafficState>((set, get) => ({
       followRtg: false,
       rtgPark: {},
       dayClock: null,
+      history: {},
       rtgJobs: {},
       busyRtg: [],
     });

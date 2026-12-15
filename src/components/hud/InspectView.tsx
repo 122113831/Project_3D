@@ -53,6 +53,26 @@ const FOV = 30;
 const kindOf = (c: YardContainer) =>
   c.type === 'tank' ? 'tank' : c.status === 'reefer' ? 'reefer' : 'gp';
 
+/**
+ * Satu kontainer per jenis model (GP, reefer, tank) untuk memanaskan kanvas
+ * inspeksi sebelum klik pertama — tiap jenis punya material & shader sendiri.
+ */
+export function warmSamples(blocks: { containers: YardContainer[] }[]): YardContainer[] {
+  const byKind = new Map<string, YardContainer>();
+  for (const b of blocks) {
+    for (const c of b.containers) {
+      const k = kindOf(c);
+      if (!byKind.has(k)) byKind.set(k, c);
+      if (byKind.size === 3) break;
+    }
+    if (byKind.size === 3) break;
+  }
+  return ['gp', 'reefer', 'tank'].flatMap((k) => byKind.get(k) ?? []);
+}
+
+/** Lama kanvas tersembunyi digambar untuk memanaskan shader & tekstur. */
+const WARM_MS = 2500;
+
 /** Tanggal ISO (yyyy-mm-dd) menjadi dd-mm-yyyy; bentuk lain dilewatkan apa adanya. */
 const tanggal = (iso: string) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
@@ -216,15 +236,28 @@ function FitCamera({ length }: { length: number }) {
   return null;
 }
 
-function Stage({ c, open }: { c: YardContainer; open: boolean }) {
+function Stage({ c, open, warm }: { c: YardContainer; open: boolean; warm?: YardContainer[] | null }) {
   const length = c.size === 40 ? BOX.len40 : BOX.len20;
+  // Pemanasan: dipasang tersembunyi sebelum klik pertama, kanvas digambar
+  // sebentar supaya konteks WebGL, program shader, dan unggahan tekstur
+  // selesai SEKARANG — bukan saat popup sedang beranimasi masuk.
+  const [warming, setWarming] = useState(!open && !!warm?.length);
+  useEffect(() => {
+    if (!warming) return;
+    const t = setTimeout(() => setWarming(false), WARM_MS);
+    return () => clearTimeout(t);
+  }, [warming]);
+  // Jenis lain (reefer/tank) digambar mungil selama pemanasan, lalu
+  // disembunyikan TANPA dibongkar: material yang dibuang ikut menghancurkan
+  // programnya, dan klik reefer pertama akan mengompilasi ulang.
+  const extras = useMemo(() => (warm ?? []).filter((w) => kindOf(w) !== kindOf(c)), [warm, c]);
   return (
     // TIDAK di-key dan tidak dibongkar saat inspeksi ditutup: kanvas yang
     // dibuat ulang tiap klik berarti konteks WebGL baru dan semua shader
     // kontainer realistis dikompilasi ulang — ±1,5 dtk macet per klik di GPU
     // terintegrasi. Saat tersembunyi rendernya dihentikan (frameloop never).
     <Canvas
-      frameloop={open ? 'always' : 'never'}
+      frameloop={open || warming ? 'always' : 'never'}
       // Ukur dengan offsetWidth/Height, bukan getBoundingClientRect: panel
       // sedang di-scaleY animasi genie saat kanvas diukur, dan ukuran yang
       // ikut terkompres itu membuat kanvas lebih pendek dari kotaknya —
@@ -244,6 +277,13 @@ function Stage({ c, open }: { c: YardContainer; open: boolean }) {
       <Suspense fallback={null}>
         <Model c={c} />
       </Suspense>
+      {extras.map((w) => (
+        <group key={w.no} scale={0.001} visible={warming}>
+          <Suspense fallback={null}>
+            <Model c={w} />
+          </Suspense>
+        </group>
+      ))}
       <FloorShadow length={length} />
       <FitCamera length={length} />
       <OrbitControls
@@ -314,7 +354,15 @@ function GroupTitle({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function InspectView({ c, open = true }: { c: YardContainer; open?: boolean }) {
+export function InspectView({
+  c,
+  open = true,
+  warm,
+}: {
+  c: YardContainer;
+  open?: boolean;
+  warm?: YardContainer[] | null;
+}) {
   const select = useYard((s) => s.select);
   const line = LINES.find((l) => l.code === c.line);
   const accent = colorForLine(c.line);
@@ -480,7 +528,7 @@ export function InspectView({ c, open = true }: { c: YardContainer; open?: boole
               'radial-gradient(55% 50% at 50% 48%, rgb(56 189 248 / 0.14), transparent 70%)',
           }}
         />
-        <Stage c={c} open={open} />
+        <Stage c={c} open={open} warm={warm} />
 
         <div className="pointer-events-none absolute left-5 top-5 flex items-center gap-2">
           <span className="h-3 w-3 rounded-[3px]" style={{ backgroundColor: accent }} />

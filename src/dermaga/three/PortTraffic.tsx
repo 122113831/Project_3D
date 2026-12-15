@@ -14,7 +14,7 @@ import { useLivery } from '@/store/useLivery';
 import { useTraffic } from '@/store/useTraffic';
 import { useYardView } from '@/store/useYardView';
 import { vesselPose, yardBounds, type QuayFrame } from '../lib/layout';
-import { CycleBuilder, hash01, newSimTruck, stepSim, WAIT_GATE, WAIT_RTG, WAIT_STS, type Cycle, type Load, type SimTruck } from '../lib/portCycle';
+import { CycleBuilder, hash01, loadBehind, newSimTruck, stepSim, WAIT_GATE, WAIT_RTG, WAIT_STS, type Cycle, type Load, type SimTruck } from '../lib/portCycle';
 import { bayCenterX, deckPairs, shipFit } from '../lib/shipFit';
 import { buildRoadGraph } from '@/lib/roadGraph';
 import { useEditor } from '@/store/useEditor';
@@ -186,15 +186,15 @@ function planTrucks(
           // dilewati, pekerjaan lain truk ini tetap jalan.
           cb.attempt((b) => {
             if (job.move === 'DISC') {
-              if (!b.quayIn(qs, null)) return false;
+              if (!b.quayIn(qs, null, job.size)) return false;
               b.wait(WAIT_STS, load, 'sts'); // STS menurunkan kontainer ke truk
               b.quayOut(load);
-              if (!b.toStop(bs, ba, load, axisOf(bk.b))) return false;
+              if (!b.toStop(bs, ba, load, axisOf(bk.b), job.size)) return false;
               b.wait(WAIT_RTG, null, 'rtg'); // RTG mengangkat ke tumpukan
             } else {
-              if (!b.toStop(bs, ba, null, axisOf(bk.b))) return false;
+              if (!b.toStop(bs, ba, null, axisOf(bk.b), job.size)) return false;
               b.wait(WAIT_RTG, load, 'rtg'); // RTG menaikkan ke truk
-              if (!b.quayIn(qs, load)) return false;
+              if (!b.quayIn(qs, load, job.size)) return false;
               b.wait(WAIT_STS, null, 'sts'); // STS memuat ke kapal
               b.quayOut(null);
             }
@@ -222,7 +222,7 @@ function planTrucks(
       const load: Load = { no: c.no, color: colorOf(c.no, c.line), size: c.size, ctr: c };
       ok &&= cb.drive(gateIn, leg === 'export' ? load : null);
       cb.wait(WAIT_GATE, leg === 'export' ? load : null, 'gate');
-      ok &&= cb.toStop(stop, aisle, leg === 'export' ? load : null, axisOf(b));
+      ok &&= cb.toStop(stop, aisle, leg === 'export' ? load : null, axisOf(b), c.size);
       cb.wait(WAIT_RTG, leg === 'export' ? null : load, 'rtg');
       ok &&= cb.drive(gateIn, leg === 'export' ? null : load);
       cb.wait(WAIT_GATE, leg === 'export' ? null : load, 'gate');
@@ -287,7 +287,7 @@ function Trucks({ trucks }: { trucks: Truck[] }) {
         }
         if (slot.group) {
           slot.group.visible = !!p.load;
-          if (p.load) slot.group.matrix.multiplyMatrices(tmp.m, tmp.l.makeTranslation(1.3 - BOX.len40 / 2, 1.45 + BOX.height / 2, 0));
+          if (p.load) slot.group.matrix.multiplyMatrices(tmp.m, tmp.l.makeTranslation(-loadBehind(p.load.size), 1.45 + BOX.height / 2, 0));
         }
       }
     });

@@ -10,6 +10,7 @@ import { useYard } from '@/store/useYard';
 import { RAIL_GAUGE, RAIL_SEA_OFFSET, rowZ, WATER_Y, type QuayFrame, vesselPose } from '../lib/layout';
 import { deckCountInPair, hatchPlan, HOLD_FLOOR, holdBoxes, pairLabel } from '../lib/hatch';
 import { bayCell, bayCenterX, deckPairs } from '../lib/shipFit';
+import { deckBaseFn, H_HC, H_STD, hasCenterRow } from '../lib/stsMove';
 import type { OnboardBox, Vessel as VesselData } from '../lib/types';
 import { useDermaga } from '../store/useDermaga';
 import { setVesselCenter, setVesselEntries, type ShipEntry } from '../lib/searchIndex';
@@ -27,8 +28,6 @@ const NO_PAIRS: number[] = [];
 /** Ukuran kontainer ISO (m). */
 const LEN20 = 6.06;
 const LEN40 = 12.19;
-const H_STD = 2.59;
-const H_HC = 2.9;
 
 /**
  * Setengah lebar lambung di titik x (lokal, +X = haluan) — pendekatan bentuk
@@ -55,29 +54,14 @@ type Placed = { x: number; y: number; z: number; len: number; h: number; color: 
  * (tier < 80) tidak digambar: tertutup tutup palka.
  */
 function placeBoxes(v: VesselData, fit: ShipFit, colorOf: (o: OnboardBox) => string): Placed[] {
-  const hasCenter = v.bays.some((b) => b.rowsDeck % 2 === 1) || v.onboard.some((o) => o.row === 0);
+  const hasCenter = hasCenterRow(v);
   const deck = v.onboard.filter((o) => o.tier >= 80);
   // Tumpukan rapat: alas tiap tier = jumlah tinggi SEBENARNYA tier di bawahnya
   // dalam kolom yang sama (pasangan bay × row). Dulu satu pitch high cube
   // (2,92 m) dipakai untuk semua, sehingga kontainer standar 2,59 m tampak
-  // mengambang 33 cm di atas tier bawahnya. Tier kosong di tengah kolom
-  // dihitung setinggi kontainer standar.
-  const column = (o: OnboardBox) => `${Math.floor((o.bay - 1) / 4)}:${o.row}`;
-  const level = (o: OnboardBox) => Math.max(0, Math.round((o.tier - 82) / 2));
-  const heights = new Map<string, number[]>();
-  for (const o of deck) {
-    const hs = heights.get(column(o)) ?? [];
-    const l = level(o);
-    hs[l] = Math.max(hs[l] ?? 0, o.high ? H_HC : H_STD);
-    heights.set(column(o), hs);
-  }
-  const GAP = 0.01; // sambungan twistlock: rapat tanpa z-fighting
-  const baseOf = (o: OnboardBox) => {
-    const hs = heights.get(column(o)) ?? [];
-    let y = 0;
-    for (let l = 0; l < level(o); l++) y += (hs[l] ?? H_STD) + GAP;
-    return y;
-  };
+  // mengambang 33 cm di atas tier bawahnya. Aturan yang sama dipakai crane
+  // untuk titik ambil/letak (lib/stsMove).
+  const baseOf = deckBaseFn(v.onboard);
   const out: Placed[] = [];
   for (const o of deck) {
     const x = bayCenterX(fit, o.bay, o.size);

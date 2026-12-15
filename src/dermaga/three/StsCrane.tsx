@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Html, useGLTF } from '@react-three/drei';
-import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { GLTF } from 'three-stdlib';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -10,12 +10,13 @@ import { STS_MODEL_URL } from '@/lib/containerModel';
 import type { YardContainer } from '@/lib/types';
 import { CarriedContainer } from '@/components/three/CarriedContainer';
 import { useEquipmentPanel } from '@/store/useEquipmentPanel';
+import { EquipmentStatusBadge } from '@/components/hud/EquipmentStatusBadge';
+
+import { RAIL_SEA_OFFSET, type QuayFrame } from '../lib/layout';
+import { sampleSts, stsPlan, type StsEvent, type StsPoint, type StsPose, type StsSeg } from '../lib/stsMove';
 
 /** Jarak kamera (m) di bawah mana crane yang bekerja dianimasikan. */
 const WORK_VIEW = 700;
-/** Lama satu siklus bongkar/muat (detik). */
-const CYCLE_S = 36;
-import { RAIL_SEA_OFFSET, type QuayFrame } from '../lib/layout';
 import { useDermaga } from '../store/useDermaga';
 
 /**
@@ -114,44 +115,58 @@ function buildSts(gltf: GLTF): StsModel {
 
 useGLTF.preload(STS_MODEL_URL, false, false);
 
+/** Pekerjaan crane yang sedang diputar, dengan titik ambil/letak di koordinat crane. */
+export type StsLiveJob = {
+  id: string;
+  act: 'discharge' | 'load' | 'shiftingVessel';
+  ctr: YardContainer;
+  /** Titik di kapal: tujuan (load, shiftingVessel) atau asal (discharge). */
+  ship: StsPoint;
+  /** shiftingVessel: asal di kapal. */
+  shipFrom?: StsPoint;
+  /** > 1 = lebih cepat (antrean panjang). */
+  speed: number;
+};
+
 /**
- * Crane STS dari aset GLB, berdiri di rel dermaga. Crane yang sedang
- * melayani kapal BEKERJA terus: troli berjalan di sepanjang boom dan spreader
- * turun-naik mengangkat kontainer (model realistis lapangan) antara kapal dan
- * lajur truk. Animasi memaksa render tiap frame, jadi hanya berjalan saat
- * kamera dalam jarak WORK_VIEW m (atau crane dipilih); di luar itu crane diam.
+ * Crane STS dari aset GLB, berdiri di rel dermaga. Bergerak HANYA dari pesan
+ * TOS (MQTT discharge / load / shiftingVessel, lewat useStsLive): gantry
+ * berjalan ke bay kontainer, troli dan spreader mengangkatnya antara kapal dan
+ * lajur truk, lalu crane diam di bay itu sampai pesan berikutnya. Tanpa pesan
+ * crane diam (simulasi dari rencana dihapus atas permintaan pengguna).
+ *
+ * Kejadian angkat/letak dan selesai dijadwalkan dengan timer, bukan per
+ * frame: isi kapal tetap berubah tepat waktu walau crane di luar layar
+ * (frameloop "demand" tidak menggambar apa pun di sana). Gambar hanya
+ * dianimasikan bila kamera dalam jarak WORK_VIEW m atau crane dipilih.
  */
 export function StsCrane({
   code,
-  meter,
+  homeX,
   q,
   index,
-  vesselDeckY,
-  vesselZ,
-  work = [],
+  job,
+  onEvent,
+  onDone,
 }: {
   code: string;
-  meter: number;
+  /** X dunia tempat crane berdiri sebelum pesan pertama. */
+  homeX: number;
   q: QuayFrame;
   index: number;
-  /** Y dunia muatan teratas kapal di depan crane & Z dunia garis tengahnya (null = tak ada kapal). */
-  vesselDeckY: number | null;
-  vesselZ: number | null;
-  /** Kontainer yang diangkat bergiliran (kosong = crane tidak melayani kapal). */
-  work?: YardContainer[];
+  job: StsLiveJob | null;
+  onEvent: (id: string, e: StsEvent) => void;
+  onDone: (id: string) => void;
 }) {
   const gltf = useGLTF(STS_MODEL_URL, false, false) as unknown as GLTF;
   const model = useMemo(() => buildSts(gltf), [gltf]);
   // Crane yang kartunya sedang terbuka (klik crane = kartu ringkas alat).
   const active = useEquipmentPanel((s) => s.peek?.code === code || s.code === code);
+  const invalidate = useThree((s) => s.invalidate);
 
   const ropeMat = useMemo(() => new THREE.MeshStandardMaterial({ color: '#2a2a2a', roughness: 0.6 }), []);
   const spreaderMat = useMemo(() => new THREE.MeshStandardMaterial({ color: '#e3b31f', roughness: 0.55, metalness: 0.3 }), []);
   useEffect(() => () => { ropeMat.dispose(); spreaderMat.dispose(); }, [ropeMat, spreaderMat]);
-  const working = work.length > 0;
-  // Kontainer di spreader: berganti tiap siklus (setState hanya saat berganti).
-  const [cycleNo, setCycleNo] = useState(0);
-  const lifted = working ? work[cycleNo % work.length] : null;
 
   // Empat tali: satu geometri setinggi 1, diskala-Y tiap frame.
   const ropeGeo = useMemo(() => {
@@ -164,82 +179,101 @@ export function StsCrane({
   useEffect(() => () => ropeGeo.dispose(), [ropeGeo]);
 
   const baseZ = q.edgeZ + RAIL_SEA_OFFSET;
-  // Titik ambil di kapal (lokal z, negatif = ke laut) dan titik letak di lajur truk.
-  const shipZ = vesselZ !== null ? vesselZ - baseZ : model.trolleyZ;
-  const shipY = vesselDeckY !== null ? vesselDeckY + 0.4 : 12;
-  const truckZ = 9 + (index % 3) * 4.2;
-  const truckY = 1.6 + 2.6;
   const ropeTop = model.trolleyBottom;
-  const high = ropeTop - 7;
+  const geo = useMemo(
+    () => ({ high: ropeTop - 7, truckZ: 9 + (index % 3) * 4.2, truckY: 1.6 + 2.6 }),
+    [ropeTop, index],
+  );
 
+  const groupRef = useRef<THREE.Group>(null);
   const trolleyRef = useRef<THREE.Group>(null);
   const spreaderRef = useRef<THREE.Group>(null);
   const ropesRef = useRef<THREE.Mesh>(null);
   const carryRef = useRef<THREE.Group>(null);
   const camPos = useMemo(() => new THREE.Vector3(), []);
-  const invalidate = useRef<(() => void) | null>(null);
 
-  // t∈[0,1) satu siklus: turun di kapal, naik membawa kontainer, jalan ke
-  // darat, turun ke truk, naik kosong, kembali ke laut.
-  const poseAt = (t: number) => {
-    const ease = (x: number) => x * x * (3 - 2 * x);
-    let z = shipZ, y = high, carry = false;
-    if (t < 0.2) { y = high + (shipY - high) * ease(t / 0.2); }
-    else if (t < 0.3) { y = shipY + (high - shipY) * ease((t - 0.2) / 0.1); carry = true; }
-    else if (t < 0.55) { z = shipZ + (truckZ - shipZ) * ease((t - 0.3) / 0.25); carry = true; }
-    else if (t < 0.7) { z = truckZ; y = high + (truckY - high) * ease((t - 0.55) / 0.15); carry = true; }
-    else if (t < 0.8) { z = truckZ; y = truckY + (high - truckY) * ease((t - 0.7) / 0.1); }
-    else { z = truckZ + (shipZ - truckZ) * ease((t - 0.8) / 0.2); }
-    return { z, y, carry };
-  };
+  /** Pose terakhir: crane tetap di bay terakhirnya sesudah bekerja. */
+  const pose = useRef<StsPose | null>(null);
+  const run = useRef<{ id: string; start: number; from: StsPose; segs: StsSeg[] } | null>(null);
 
-  const apply = (t: number | null) => {
-    // null = pose diam: troli di posisi asli aset, spreader tergantung pendek.
-    const { z, y, carry } = t === null ? { z: model.trolleyZ, y: high, carry: false } : poseAt(t);
-    trolleyRef.current?.position.set(0, 0, z - model.trolleyZ);
-    spreaderRef.current?.position.set(0, y, z);
+  const apply = (p: StsPose) => {
+    groupRef.current?.position.setX(p.gx);
+    trolleyRef.current?.position.set(0, 0, p.tz - model.trolleyZ);
+    spreaderRef.current?.position.set(0, p.sy, p.tz);
     const r = ropesRef.current;
     if (r) {
-      r.position.set(0, (ropeTop + y) / 2, z);
-      r.scale.set(1, Math.max(0.1, ropeTop - y), 1);
+      r.position.set(0, (ropeTop + p.sy) / 2, p.tz);
+      r.scale.set(1, Math.max(0.1, ropeTop - p.sy), 1);
     }
-    if (carryRef.current) carryRef.current.visible = carry;
+    if (carryRef.current) carryRef.current.visible = p.carry;
   };
 
-  const groupRef = useRef<THREE.Group>(null);
-  const animating = useRef(false);
-  useFrame((state) => {
-    invalidate.current = state.invalidate;
-    let run = active;
-    if (!run && working && groupRef.current) {
-      groupRef.current.getWorldPosition(camPos);
-      run = state.camera.position.distanceTo(camPos) < WORK_VIEW;
-    }
-    if (!run) {
-      if (animating.current) {
-        animating.current = false;
-        apply(null);
-      }
-      return;
-    }
-    animating.current = true;
-    const t = (state.clock.elapsedTime + index * 7) / CYCLE_S;
-    const n = Math.floor(t);
-    if (n !== cycleNo) setCycleNo(n);
-    apply(t - n);
-    state.invalidate();
-  });
-  // Saat tidak dipilih (lagi), kembali ke pose diam.
+  // Belum pernah bekerja: ikut posisi rumahnya (data dermaga bisa berubah).
+  // Sesudah bekerja crane tetap di bay terakhirnya.
+  const moved = useRef(false);
   useEffect(() => {
-    if (!active && !working) {
-      apply(null);
-      invalidate.current?.();
+    if (moved.current) return;
+    pose.current = { gx: homeX, tz: model.trolleyZ, sy: geo.high, carry: false };
+    apply(pose.current);
+    invalidate();
+  }, [homeX, model.trolleyZ, geo.high]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Pekerjaan baru: rencana gerak + timer untuk angkat / letak / selesai.
+  const onEventRef = useRef(onEvent);
+  onEventRef.current = onEvent;
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+  const jobId = job?.id ?? null;
+  useEffect(() => {
+    if (!job) return;
+    const from: StsPose = { ...(pose.current ?? { gx: homeX, tz: model.trolleyZ, sy: geo.high }), carry: false };
+    const segs = stsPlan(job.act, from, geo, job.ship, job.shipFrom, job.speed);
+    run.current = { id: job.id, start: performance.now(), from, segs };
+    moved.current = true;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    let t = 0;
+    for (const s of segs) {
+      t += s.dur;
+      if (s.event) {
+        const ev = s.event;
+        timers.push(setTimeout(() => onEventRef.current(job.id, ev), t * 1000));
+      }
     }
-  }, [active, working]); // eslint-disable-line react-hooks/exhaustive-deps
+    timers.push(
+      setTimeout(() => {
+        pose.current = sampleSts(from, segs, Infinity).pose;
+        run.current = null;
+        apply(pose.current);
+        invalidate();
+        onDoneRef.current(job.id);
+      }, t * 1000 + 30),
+    );
+    invalidate();
+    return () => {
+      // Dibatalkan (unmount / StrictMode): simpan pose saat ini, mulai ulang nanti.
+      if (run.current?.id === job.id) pose.current = sampleSts(from, segs, (performance.now() - run.current.start) / 1000).pose;
+      run.current = null;
+      timers.forEach(clearTimeout);
+    };
+  }, [jobId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useFrame((state) => {
+    const r = run.current;
+    if (!r) return;
+    const p = sampleSts(r.from, r.segs, (performance.now() - r.start) / 1000).pose;
+    pose.current = p;
+    apply(p);
+    let near = active;
+    if (!near && groupRef.current) {
+      groupRef.current.getWorldPosition(camPos);
+      near = state.camera.position.distanceTo(camPos) < WORK_VIEW;
+    }
+    if (near) state.invalidate();
+  });
 
   // Kartu ringkas di samping puncak crane (sama dengan alat lapangan).
   const peek = () => {
-    const p = groupRef.current ? groupRef.current.getWorldPosition(new THREE.Vector3()) : new THREE.Vector3(q.x(meter), 0, baseZ);
+    const p = groupRef.current ? groupRef.current.getWorldPosition(new THREE.Vector3()) : new THREE.Vector3(homeX, 0, baseZ);
     useDermaga.getState().pick(null);
     useEquipmentPanel.getState().peekAt(code, 'STS crane', { x: p.x, y: HEIGHT - 6, z: p.z + 2 });
   };
@@ -250,7 +284,7 @@ export function StsCrane({
   };
 
   return (
-    <group ref={groupRef} position={[q.x(meter), 0.2, baseZ]}>
+    <group ref={groupRef} position={[homeX, 0.2, baseZ]}>
       <group onClick={onClick}>
         {model.frame.map((p, i) => (
           <mesh key={i} geometry={p.geometry} material={p.material} castShadow />
@@ -262,26 +296,27 @@ export function StsCrane({
         ))}
       </group>
       <mesh ref={ropesRef} geometry={ropeGeo} material={ropeMat} />
-      <group ref={spreaderRef}>
+      <group ref={spreaderRef} position={[0, geo.high, model.trolleyZ]}>
         <mesh material={spreaderMat} castShadow>
           <boxGeometry args={[12.4, 0.8, 2.7]} />
         </mesh>
         {/* Kontainer tergantung di bawah spreader: model realistis lapangan. */}
         <group ref={carryRef} position={[0, -0.4 - 1.3, 0]} visible={false}>
-          {lifted && <CarriedContainer key={lifted.no} c={lifted} />}
+          {job && <CarriedContainer key={job.ctr.no} c={job.ctr} />}
         </group>
       </group>
       <Html position={[0, HEIGHT + 5, 2]} center zIndexRange={[4, 0]}>
         <button
           type="button"
           onClick={peek}
-          title={`${code}: plan vs done`}
+          title={`${code}: plan vs done${job ? ` · ${job.act} ${job.ctr.no}` : ''}`}
           aria-pressed={active}
           className={`pointer-events-auto flex cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-md border bg-slate-950/80 px-1.5 py-0.5 text-[11px] leading-none text-slate-100 shadow-lg hover:bg-slate-900 focus-visible:outline-2 focus-visible:outline-amber-300 ${active ? 'border-amber-300' : 'border-amber-300/40 hover:border-amber-300'}`}
         >
-          <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden />
+          <span className={`h-1.5 w-1.5 rounded-full ${job ? 'animate-pulse bg-sky-400' : 'bg-amber-400'}`} aria-hidden />
           <span className="font-bold tracking-wide">{code}</span>
           <span className="text-[10px] text-slate-400">STS</span>
+          <EquipmentStatusBadge code={code} />
         </button>
       </Html>
     </group>

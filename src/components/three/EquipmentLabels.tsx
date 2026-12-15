@@ -13,6 +13,7 @@ import { useTraffic } from '@/store/useTraffic';
 import { useYard } from '@/store/useYard';
 import { useYardView } from '@/store/useYardView';
 import { workPose } from './trafficRegistry';
+import { EquipmentStatusBadge } from '@/components/hud/EquipmentStatusBadge';
 
 /**
  * Papan nama di atas tiap alat: kode alatnya (RS01, RTG02, …) dan jenisnya.
@@ -107,6 +108,8 @@ function Label({ label }: { label: EquipmentLabel }) {
           <span className={`h-1.5 w-1.5 rounded-full ${label.assigned === true ? 'bg-emerald-400' : label.assigned === false ? 'bg-slate-500' : 'bg-amber-400'}`} />
           <span className="font-bold tracking-wide">{label.name}</span>
           <span className="text-[10px] text-slate-400">{label.type}</span>
+          {/* Status dari pesan TOS (login / standby / logout), bila pernah dikirim. */}
+          <EquipmentStatusBadge code={label.name} />
         </button>
       </Html>
     </group>

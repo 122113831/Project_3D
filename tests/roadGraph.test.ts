@@ -116,11 +116,17 @@ describe('titik berhenti truk di lajur layanan', () => {
     expect(Math.abs(b.x - a.x)).toBeGreaterThanOrEqual(15.4);
   });
 
-  it('tengah chassis tepat di bay: titik pose maju LOAD_BEHIND searah laju', async () => {
-    const { LOAD_BEHIND } = await import('@/lib/roadGraph');
+  it('muatan tepat di bay: 20ft duduk di depan chassis, 40ft memenuhinya', async () => {
+    const { LOAD_BEHIND, loadBehind } = await import('@/lib/roadGraph');
+    // 20ft: muka depan 1,3 m di depan titik pose → tengahnya 1,73 m di belakang.
+    expect(loadBehind(20)).toBeCloseTo(6.06 / 2 - 1.3);
+    expect(loadBehind(40)).toBe(LOAD_BEHIND);
     const stop = stopFor(g, L, 14, 20)!;
     const bayX = (14 + 0.5) * 6.4;
-    for (const e of stop.entries) expect(e.pt.x - e.dir * LOAD_BEHIND).toBeCloseTo(bayX, 5);
+    for (const e of stop.entries) expect(e.pt.x - e.dir * loadBehind(20)).toBeCloseTo(bayX, 5);
+    const stop40 = stopFor(g, L, 14, 40)!;
+    const bayX40 = (14 + 1) * 6.4;
+    for (const e of stop40.entries) expect(e.pt.x - e.dir * LOAD_BEHIND).toBeCloseTo(bayX40, 5);
   });
 
   it('keluar melaju terus ke depan di lajur layanan, tidak berbalik', () => {

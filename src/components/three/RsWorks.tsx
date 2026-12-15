@@ -5,7 +5,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BOX } from '@/lib/constants';
 import { createReachStacker, type ReachStackerObject } from '@/lib/reachStacker';
-import { headingOf, pickMobileUnit, planRsTruckJob, rsUnits, wantsMobile, type Pose, type RsStep } from '@/lib/rsPlan';
+import { headingOf, pickMobileUnit, planRsTruckJob, rsUnits, truckDeck, wantsMobile, type Pose, type RsStep } from '@/lib/rsPlan';
 import { useEditor } from '@/store/useEditor';
 import { useYardView } from '@/store/useYardView';
 import { useRsWorks, type RsJob } from '@/store/useRsWorks';
@@ -192,7 +192,7 @@ function useTruckDispatch() {
       if (!block) continue;
       const unit = pickMobileUnit(job.equipment, units, taken);
       if (!unit || unit === 'wait') continue;
-      const plan = planRsTruckJob(unit, block, job.flow, job.container, job.truck, data.blocks, layout?.roads ?? []);
+      const plan = planRsTruckJob(unit, block, job.flow, job.container, truckDeck(job.truck, job.container.size), data.blocks, layout?.roads ?? []);
       useTraffic.getState().claimJob(job.id, null);
       useRsWorks.getState().start({
         ...plan,

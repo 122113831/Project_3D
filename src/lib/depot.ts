@@ -6,6 +6,7 @@ import { isBrokenConnection } from './dbHealth';
 import {
   TERMINAL_BLOCK_SQL,
   TERMINAL_CONTAINER_SQL,
+  TERMINAL_CTR_ATTR_SOURCE,
   TERMINAL_EQUIPMENT_SQL,
   TERMINAL_GATE_SOURCE,
 } from './site/terminalSql';
@@ -332,13 +333,8 @@ const BLOCK_SQL = `
    WHERE NVL(phys_virtual, 'P') = 'P'
    ORDER BY y, x`;
 
-const CONTAINER_SQL = `
-  SELECT * FROM (
-  SELECT TRIM(y.yard_block)                  AS yard_block,
-         TO_NUMBER(TRIM(y.yard_slot))        AS yard_slot,
-         TO_NUMBER(TRIM(y.yard_row))         AS yard_row,
-         TO_NUMBER(TRIM(y.yard_tier))        AS yard_tier,
-         TRIM(NVL(k.ctr_no, y.container_number)) AS ctr_no,
+/** Kolom data kontainer CONTAINER (alias `k`) — lapangan sekarang dan putar ulang. */
+const CONTAINER_COLUMNS = `
          k.ctr_size                          AS ctr_size,
          TRIM(k.ctr_type)                    AS ctr_type,
          TRIM(k.ctr_status)                  AS ctr_status,
@@ -350,7 +346,15 @@ const CONTAINER_SQL = `
          k.gross                             AS gross,
          TRIM(k.tare)                        AS tare,
          TRIM(k.vessel_name)                 AS vessel_name,
-         k.receiv_date                       AS receiv_date,
+         k.receiv_date                       AS receiv_date`;
+
+const CONTAINER_SQL = `
+  SELECT * FROM (
+  SELECT TRIM(y.yard_block)                  AS yard_block,
+         TO_NUMBER(TRIM(y.yard_slot))        AS yard_slot,
+         TO_NUMBER(TRIM(y.yard_row))         AS yard_row,
+         TO_NUMBER(TRIM(y.yard_tier))        AS yard_tier,
+         TRIM(NVL(k.ctr_no, y.container_number)) AS ctr_no,${CONTAINER_COLUMNS},
          -- Kontainer 40ft punya satu baris per slot yang ditempatinya; yang
          -- dipakai baris paling awal, karena itu pangkal bentangannya.
          ROW_NUMBER() OVER (
@@ -815,6 +819,12 @@ export type GateTrip = {
    * tercatat (RTG yang melayani, seperti sebelumnya).
    */
   equipment: string | null;
+  /**
+   * Hanya putar ulang satu tanggal (readGateDay): kontainer di slot menurut
+   * HISTORY_CONTAINER — tempat ditumpuk (R) atau tempat diambil (D) — dengan
+   * data dari CONTAINER (depo) / ITEM (terminal). Null = tidak tercatat.
+   */
+  history?: YardContainer | null;
 };
 
 type GateRow = {
@@ -830,6 +840,65 @@ type GateRow = {
   GATO_DT: Date | null;
   KODE_ALAT: string | null;
 };
+
+/** GateRow + kolom history (HIST_SLOT dan data kontainer berkolom CONTAINER). */
+type GateHistRow = GateRow &
+  Omit<DepotRow, 'YARD_BLOCK' | 'YARD_SLOT' | 'YARD_ROW' | 'YARD_TIER' | 'SLOT_ROWS' | 'RN' | 'CTR_NO'> & {
+    HIST_SLOT: string | null;
+  };
+
+/**
+ * Slot kontainer perjalanan `g` menurut HISTORY_CONTAINER, sebagai
+ * "blok|slot|row|tier|ukuran": baris BERSLOT terakhir sebelum gate out (atau
+ * +1 hari bila truk belum keluar). R: hanya sejak gate in (−1 jam) — baris
+ * STACK (depo) / HHT MOVE (terminal) kunjungan ini, bukan kunjungan lama.
+ * D: baris ambilnya (USTACK) tidak berslot, jadi yang dipakai baris berslot
+ * terakhir sebelumnya = tempat kontainer itu menunggu. Nama operasinya
+ * berbeda antara depo dan terminal, jadi tidak disaring. Indeks CONTAINER_KEY.
+ */
+const HIST_SLOT_SQL = `(SELECT MAX(TRIM(h.yard_block) || '|' || TRIM(h.yard_slot) || '|' || TRIM(h.yard_row) || '|' ||
+                        TRIM(h.yard_tier) || '|' || h.ctr_size) KEEP (DENSE_RANK LAST ORDER BY h.update_time)
+                 FROM history_container h
+                WHERE h.container_key = g.ctr_key
+                  AND TRIM(h.yard_block) IS NOT NULL
+                  AND h.update_time <= NVL(g.gato_dt, g.gati_dt + 1)
+                  AND (UPPER(TRIM(g.receiv_deliv)) = 'D' OR h.update_time >= g.gati_dt - 1/24)) AS hist_slot`;
+
+/** Data kontainer per CTR_KEY untuk putar ulang: CONTAINER (depo) / ITEM (terminal). */
+const ctrAttrSource = () =>
+  siteType() === 'terminal' ? TERMINAL_CTR_ATTR_SOURCE : `(SELECT k.ctr_key AS ctr_key,${CONTAINER_COLUMNS} FROM container k)`;
+
+const ATTR_COLUMNS = `a.ctr_size, a.ctr_type, a.ctr_status, a.agent, a.iso_code, a.is_damage, a.dg, a.imo_cd,
+              a.gross, a.tare, a.vessel_name, a.receiv_date`;
+
+/** "D|1|3|4|20" → kontainer di slot itu (pemetaan sama dengan lapangan). */
+function historyOf(r: GateHistRow): YardContainer | null {
+  const [block, slot, row, tier, size] = (r.HIST_SLOT ?? '').split('|');
+  const s = Number(slot);
+  const rw = Number(row);
+  const t = Number(tier);
+  const ctrSize = r.CTR_SIZE ?? (Number(size) || null);
+  if (!block || !Number.isInteger(s) || s < 1 || !(rw >= 1) || !(t >= 1)) return null;
+  // Slot ganjil = posisi 20ft. Genap = 40ft yang membentang di antara dua
+  // ganjil (konvensi bay ISO; terminal mencatat "24" untuk 23+25) → pangkalnya
+  // slot ganjil sebelumnya. Genap untuk 20ft tidak masuk akal: tidak dipercaya.
+  if (s % 2 === 0 && sizeOf(ctrSize) !== 40) return null;
+  return toContainer(
+    {
+      ...r,
+      YARD_BLOCK: block,
+      YARD_SLOT: s % 2 === 0 ? s - 1 : s,
+      YARD_ROW: rw,
+      YARD_TIER: t,
+      SLOT_ROWS: 1,
+      RN: 1,
+      CTR_NO: r.CTR_NO,
+      // Kontainer tanpa baris CONTAINER/ITEM: ukuran dari history.
+      CTR_SIZE: ctrSize,
+    },
+    block,
+  );
+}
 
 /**
  * Kode alat yang menangani perjalanan gate (alias tabel gate_hist = g): baris
@@ -867,13 +936,14 @@ const gateColumns = () => `TRIM(g.job_no) AS job_no, TRIM(g.ctr_no) AS ctr_no, T
  * dipotong (terukur 11 dtk untuk 20 baris di GATE_OPERATION 1,46 juta baris).
  * Hasilnya sama dengan kueri lama; hanya urutan kerjanya.
  */
-const gateQuery = (where: string, order: 'ASC' | 'DESC', n: number) => `
-  SELECT ${gateColumns()} FROM (
+const gateQuery = (where: string, order: 'ASC' | 'DESC', n: number, history = false) => `
+  SELECT ${gateColumns()}${history ? `, ${HIST_SLOT_SQL}, ${ATTR_COLUMNS}` : ''} FROM (
     SELECT * FROM (
       SELECT g.* FROM ${gateSql().source} g
        WHERE ${where}
        ORDER BY g.gati_dt ${order})
      WHERE ROWNUM <= ${n}) g
+  ${history ? `LEFT JOIN ${ctrAttrSource()} a ON a.ctr_key = g.ctr_key` : ''}
    ORDER BY g.gati_dt ${order}`;
 
 const toTrip = (r: GateRow): GateTrip => {
@@ -902,15 +972,16 @@ const toTrip = (r: GateRow): GateTrip => {
 export async function readGateDay(day: string, limit = 500): Promise<GateTrip[]> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Date must be in YYYY-MM-DD format.');
   const n = Math.max(1, Math.min(2000, Math.floor(limit)));
-  const rows = await query<GateRow>(
+  const rows = await query<GateHistRow>(
     'gate hari',
     gateQuery(
       `g.gati_dt >= TO_DATE('${day}', 'YYYY-MM-DD') AND g.gati_dt < TO_DATE('${day}', 'YYYY-MM-DD') + 1`,
       'ASC',
       n,
+      true,
     ),
   );
-  return rows.map(toTrip);
+  return rows.map((r) => ({ ...toTrip(r), history: historyOf(r) }));
 }
 
 /** Hari-hari yang punya gate in, terbaru lebih dulu, dengan jumlah perjalanannya. */

@@ -5,6 +5,7 @@ import { OrbitControls } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { CAMERA } from '@/lib/constants';
+import { addPending, consumePending, pivotFactor, wheelStep } from '@/lib/smoothZoom';
 import { containerPosition } from '@/lib/yard';
 import { useTraffic } from '@/store/useTraffic';
 import { findBlock, useYard } from '@/store/useYard';
@@ -12,6 +13,10 @@ import { anyRtgPose, setCameraPose, truckPose } from './trafficRegistry';
 
 const _target = new THREE.Vector3();
 const _delta = new THREE.Vector3();
+/** Jarak kamera awal paling jauh (m) — sama dengan bingkai awal depo (330,6 m). */
+const INITIAL_MAX_DIST = 331;
+const _ray = new THREE.Ray();
+const _ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
 type Flight = {
   t: number;
@@ -146,8 +151,16 @@ export function CameraRig() {
       if (fits(mid).ok) hi = mid;
       else lo = mid;
     }
+    // Paling jauh INITIAL_MAX_DIST: lapangan terminal (393 × 425 m) baru utuh
+    // di ±630 m, dan dari sejauh itu kontainer hanya titik kecil. Jarak awal
+    // disamakan dengan depo (±330 m) — tengah lapangan terlihat, tepinya
+    // dijangkau dengan geser/zoom.
+    // Lapangan lebih besar dari layar: penengahan di bawah justru menggeser
+    // sasaran ke tepi depan (jalan kosong), jadi kamera menatap pusat lapangan.
+    const capped = hi > INITIAL_MAX_DIST;
+    hi = Math.min(hi, INITIAL_MAX_DIST);
     // Geser sasaran supaya kotak terproyeksi berada di tengah area aman.
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < (capped ? 0 : 3); i++) {
       const r = fits(hi);
       const offX = (r.minX + r.maxX) / 2;
       const offY = (r.minY + r.maxY) / 2 - (SAFE_TOP + SAFE_BOTTOM) / 2;
@@ -203,7 +216,66 @@ export function CameraRig() {
     invalidate();
   }, [focus, camera, invalidate]);
 
+  // --- zoom roda yang halus (lihat src/lib/smoothZoom.ts) -------------------
+  //
+  // Roda ditangkap di fase capture pada elemen OrbitControls, SEBELUM
+  // pendengarnya sendiri (fase bubble), lalu dihentikan: zoom bawaan
+  // three-stdlib melompat 5% per event seketika. Pinch sentuh dan drag
+  // dolly tetap ditangani OrbitControls.
+  /**
+   * pivot = titik di tanah di bawah kursor saat roda diputar. Langkah zoom
+   * dihitung dari jarak ke titik ITU, bukan ke sasaran orbit: di terminal
+   * sasaran orbit ±330 m di tengah layar, sehingga mendekati kontainer
+   * 120 m di bawah kursor dulu melaju ±16 m per putaran dan bisa melewatinya.
+   */
+  const zoom = useRef({ pending: 0, pivot: new THREE.Vector3(), hasPivot: false });
+  const zoomEl = useThree((s) => (s.events.connected as HTMLElement | undefined) ?? s.gl.domElement);
+  useEffect(() => {
+    const el = zoomEl;
+    const onWheel = (e: WheelEvent) => {
+      const c = controls.current;
+      if (!c || !c.enabled || !c.enableZoom) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = el.getBoundingClientRect();
+      const z = zoom.current;
+      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      _ray.origin.copy(camera.position);
+      _ray.direction.set(nx, ny, 1).unproject(camera).sub(camera.position).normalize();
+      const { follow, selectedTrip, followRtg } = useTraffic.getState();
+      // Saat mengikuti truk/alat, pivot = sasaran orbit supaya tidak berebut.
+      if (followRtg || (follow && selectedTrip)) z.hasPivot = !!z.pivot.copy(c.target);
+      // Kursor di atas cakrawala (langit): tidak ada tanah, pakai sasaran orbit.
+      else z.hasPivot = !!_ray.intersectPlane(_ground, z.pivot) && camera.position.distanceTo(z.pivot) < c.maxDistance * 2;
+      if (!z.hasPivot) z.pivot.copy(c.target);
+      z.pending = addPending(z.pending, wheelStep(e.deltaY, e.deltaMode, camera.position.distanceTo(z.pivot)));
+      // Penerbangan sinematik kalah oleh roda, seperti sebelumnya.
+      flight.current = null;
+      invalidate();
+    };
+    el.addEventListener('wheel', onWheel, { capture: true, passive: false });
+    return () => el.removeEventListener('wheel', onWheel, { capture: true });
+  }, [zoomEl, camera, invalidate]);
+
   useFrame((_, dt) => {
+    // Zoom tertunda: sebagian kecil tiap frame, ke arah kursor.
+    const z = zoom.current;
+    if (z.pending !== 0 && controls.current) {
+      const c = controls.current;
+      const [apply, rest] = consumePending(z.pending, dt);
+      const P = z.pivot;
+      const g = pivotFactor(camera.position.distanceTo(P), camera.position.distanceTo(c.target), Math.exp(apply), c.minDistance, c.maxDistance);
+      // Kamera dan sasaran orbit diskalakan terhadap pivot: arah pandang
+      // tetap, titik di bawah kursor tetap di tempatnya.
+      camera.position.sub(P).multiplyScalar(g).add(P);
+      c.target.sub(P).multiplyScalar(g).add(P);
+      // Mentok (terlalu dekat ke pivot / terlalu jauh): buang sisa.
+      z.pending = Math.abs(g - 1) < 1e-6 ? 0 : rest;
+      c.update();
+      invalidate();
+    }
+
     // Pose kamera untuk minimap, tiap frame yang digambar.
     if (controls.current) {
       const t = controls.current.target;
@@ -280,6 +352,10 @@ export function CameraRig() {
       enableDamping
       dampingFactor={0.075}
       target={CAMERA.target}
+      // Zoom menuju titik di bawah kursor, bukan ke pusat lapangan. Di terminal
+      // (bingkai awal ±630 m, depo ±330 m) zoom ke pusat membuat blok yang
+      // dituju tetap jauh walau sudah banyak menggulir.
+      zoomToCursor
       minDistance={14}
       maxDistance={2400}
       // Denah 2D mengunci kamera tegak lurus: tanpa orbit, hanya geser dan zoom.

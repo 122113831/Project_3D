@@ -10,6 +10,7 @@ import { CarriedContainer } from './CarriedContainer';
 import {
   buildRoadGraph,
   keepLeft,
+  loadBehind,
   makeRoute,
   nearestS,
   roundCorners,
@@ -17,6 +18,7 @@ import {
   routeToStop,
   sampleRoute,
   stopFor,
+  trimToStraight,
   type Stop,
   type StopEntry,
   unreachableBlocks,
@@ -26,6 +28,10 @@ import {
   type Route,
 } from '@/lib/roadGraph';
 import { isBlocked } from '@/lib/slots';
+import { rsTruckBay, wantsMobile } from '@/lib/rsPlan';
+import { guessDest, historyPlace, pickupTier, placeholderContainer, stackKey } from '@/lib/replayGuess';
+import { useYard } from '@/store/useYard';
+import { QUEUE_GAP, routeGap, straightGap, TRUCK_FRONT, TRUCK_REAR } from '@/lib/truckQueue';
 import type { YardBlock, YardContainer } from '@/lib/types';
 import { fetchContainer } from '@/lib/yardApi';
 import { useEditor } from '@/store/useEditor';
@@ -65,16 +71,17 @@ const KEEP_LEFT = 3.5;
 /** Batas truk yang digambar sekaligus. */
 const CAP = 64;
 
-/** Jarak iring: rig traktor + chassis 15,4 m ditambah sedikit celah. */
-const FOLLOW = 18;
+/** Seberapa jauh ke depan di rutenya sendiri truk memeriksa truk lain, meter. */
+const QUEUE_LOOK = 40;
 
 /**
- * Batas menunggu di belakang truk lain, dalam detik waktu animasi.
+ * Batas menunggu di belakang truk lain yang MASIH BERJALAN, dalam detik waktu
+ * animasi — pengaman kalau dua truk yang bergerak saling menunggu.
  *
- * Aturan iring tidak tahu soal persimpangan dan titik berhenti, jadi dua truk
- * bisa saja saling menunggu selamanya. Setelah batas ini yang di belakang
- * dibiarkan lewat menembus — lebih baik sesekali tumpang-tindih sesaat daripada
- * lalu lintas yang macet permanen.
+ * Truk di depan yang BERHENTI (menunggu di bay, di area tunggu, di timbangan,
+ * atau ikut mengantre) tidak pernah ditembus: yang di belakang mengantre
+ * sampai ia berangkat. Dulu batas ini berlaku juga untuk mereka, dan truk
+ * yang antre di lajur layanan merayap masuk ke truk yang sedang dilayani.
  */
 const MAX_HOLD = 6;
 
@@ -124,6 +131,16 @@ type Mover = {
   /** Lampu sein: -1 kanan, 0 mati, 1 kiri. */
   signal: number;
   braking: boolean;
+  /** Sedang berhenti di timbangan gate. */
+  paused: boolean;
+  /** Truk yang ditunggunya pada frame terakhir, atau null. */
+  blockedBy: Mover | null;
+  /**
+   * Masih antre di luar gerbang, belum tampil: muncul begitu titik luar
+   * gerbang kosong. Tanpa ini truk baru lahir menumpuk di truk sebelumnya
+   * yang belum jauh dari gerbang.
+   */
+  outside: boolean;
 };
 
 const byPosition = (a: GateNode, b: GateNode) => a.x - b.x || a.z - b.z;
@@ -143,22 +160,34 @@ function pickGate(g: RoadGraph, dir: 'in' | 'out', no: number | null): GateNode 
   return list[i];
 }
 
-/** Ada truk lain tepat di depan, searah, dalam jarak iring? */
-function blockedAhead(m: Mover, all: Iterable<Mover>): boolean {
-  const hx = Math.cos(m.ry);
-  const hz = -Math.sin(m.ry);
+/**
+ * Truk terdekat yang badannya ada di jalur `m` dalam QUEUE_LOOK meter, dan
+ * jarak yang masih boleh ditempuh sebelum menempel padanya (lib/truckQueue).
+ */
+function leaderAhead(m: Mover, all: Iterable<Mover>): { o: Mover; gap: number } | null {
+  let best: { o: Mover; gap: number } | null = null;
   for (const o of all) {
     if (o === m) continue;
-    const dx = o.x - m.x;
-    const dz = o.z - m.z;
-    const t = dx * hx + dz * hz;
-    if (t <= 0 || t > FOLLOW) continue;
-    if (Math.abs(dx * -hz + dz * hx) > 3) continue;
-    if (hx * Math.cos(o.ry) + hz * -Math.sin(o.ry) < 0.7) continue;
-    return true;
+    if (Math.hypot(o.x - m.x, o.z - m.z) > QUEUE_LOOK + TRUCK_FRONT + TRUCK_REAR + 4) continue;
+    const gap = routeGap(m.route, m.s, o, QUEUE_LOOK);
+    if (gap !== null && (!best || gap < best.gap)) best = { o, gap };
   }
-  return false;
+  return best;
 }
+
+/**
+ * Truk yang diam karena alasan NYATA — dilayani di bay, menunggu tujuan,
+ * berhenti di timbangan, atau mengantre di belakang truk seperti itu. Truk di
+ * belakangnya tidak pernah menembusnya. Rantai tanpa alasan nyata (dua truk
+ * berjalan yang saling menunggu) tidak dihitung, jadi pengaman MAX_HOLD tetap
+ * bisa melepas kebuntuan.
+ */
+const standing = (o: Mover, depth = 0): boolean =>
+  o.phase === 'wait' ||
+  o.phase === 'hold' ||
+  o.paused ||
+  (depth < 8 && !!o.blockedBy && standing(o.blockedBy, depth + 1));
+
 
 /**
  * Titik tunggu: node jalan sejauh HOLD_DISTANCE dari gerbang ke arah dalam.
@@ -296,6 +325,89 @@ function GateBarriers({ graph }: { graph: RoadGraph }) {
   );
 }
 
+/**
+ * Putar ulang hari lampau, pilihan TERAKHIR: kontainer yang sudah tidak di
+ * lapangan dan tidak punya slot di HISTORY_CONTAINER (historyForReplay).
+ * Daripada perjalanannya dibatalkan dan alat diam, ia diberi slot perkiraan
+ * (lib/replayGuess).
+ * Ambil (D): kontainernya dimunculkan di slot itu supaya alat bisa
+ * mengangkatnya. Aliran langsung tidak memakai ini.
+ */
+function guessForReplay(trip: Trip, g: RoadGraph, blocks: readonly YardBlock[], reserved: Set<string>): Dest | null {
+  if (!useTraffic.getState().dayClock) return null;
+  const dest = guessDest(blocks, trip.ctrNo, (b, bay) => !!stopFor(g, b, bay, 20), reserved);
+  if (!dest) return null;
+  reserved.add(stackKey(dest.block.id, dest.c.bay, dest.c.row));
+  if (trip.flow === 'D') useYard.getState().addContainer(dest.c);
+  useTraffic.setState({
+    note: `Replay: ${trip.ctrNo} is no longer in the yard — shown at estimated slot ${dest.block.id}-${dest.c.bay * 2 + 1}/${dest.c.row + 1}/${dest.c.tier}`,
+  });
+  return dest;
+}
+
+/** Tumpukan yang sudah dijanjikan ke truk putar ulang (belum ditumpuk). */
+const replayReserved = new Set<string>();
+/** Slot asli yang sudah dibagikan ke perjalanan putar ulang, per id perjalanan. */
+const replayClaims = new Map<string, YardContainer>();
+
+/**
+ * Putar ulang hari lampau dengan slot ASLI dari HISTORY_CONTAINER (tempat
+ * ditumpuk / tempat diambil), lihat historyPlace. Tier mengikuti tumpukan
+ * sekarang dan truk putar ulang lain yang belum selesai di tumpukan itu.
+ * null (tidak tercatat, blok tak ada, penuh, tak terjangkau) → perkiraan.
+ */
+function historyForReplay(trip: Trip, g: RoadGraph, blocks: readonly YardBlock[]): Dest | null {
+  const { dayClock, history, trips, rtgJobs } = useTraffic.getState();
+  const c = dayClock ? history[trip.id] : undefined;
+  const block = c ? blocks.find((b) => b.id === c.block) : undefined;
+  if (!c || !block) return null;
+  // Nomor + posisi: kontainer R yang hari ini ada di tempat lain belum "ditumpuk".
+  const at = (x: YardContainer) => `${x.no.trim().toUpperCase()}|${x.bay}|${x.row}|${x.tier}`;
+  const inYard = new Set(block.containers.map(at));
+  const pending: YardContainer[] = [];
+  for (const [id, x] of replayClaims) {
+    const other = trips[id];
+    // Masih berlaku: perjalanannya ada, kontainernya belum masuk data lapangan
+    // di slot itu (R belum ditumpuk / D baru saja ditambahkan), dan D belum diangkat.
+    if (id === trip.id || !other || x.block !== block.id || inYard.has(at(x))) continue;
+    if (other.flow === 'D' && rtgJobs[id]?.lifted) continue;
+    pending.push(x);
+  }
+  let placed = historyPlace(block, c, pending);
+  if (!placed || !stopFor(g, block, placed.bay, placed.size)) return null;
+  if (trip.flow === 'D') {
+    // Ambil lain di tumpukan yang sama, belum mulai dikerjakan: yang tercatat
+    // lebih tinggi tetap di atas kita (pickupTier).
+    const waiting: { id: string; x: YardContainer }[] = [];
+    for (const [id, x] of replayClaims) {
+      const job = rtgJobs[id];
+      if (id === trip.id || trips[id]?.flow !== 'D' || x.block !== block.id) continue;
+      if (x.bay !== placed.bay || x.row !== placed.row || x.size !== placed.size) continue;
+      if (job && job.stage !== 'queued') continue;
+      waiting.push({ id, x });
+    }
+    const { tier, bumps } = pickupTier(
+      placed.tier,
+      c.tier,
+      waiting.map((w) => ({ no: w.x.no, tier: w.x.tier, histTier: history[w.id]?.tier ?? 0 })),
+    );
+    placed = { ...placed, tier };
+    for (const b of bumps) {
+      const w = waiting.find((v) => v.x.no === b.no)!;
+      const up = { ...w.x, tier: b.tier };
+      replayClaims.set(w.id, up);
+      useYard.getState().addContainer(up);
+      // Pekerjaan yang sudah antre ikut, supaya alat mengangkat dari tier barunya.
+      const job = useTraffic.getState().rtgJobs[w.id];
+      if (job) useTraffic.setState((s) => ({ rtgJobs: { ...s.rtgJobs, [w.id]: { ...job, container: up } } }));
+    }
+  }
+  replayClaims.set(trip.id, placed);
+  replayReserved.add(stackKey(block.id, placed.bay, placed.row));
+  if (trip.flow === 'D') useYard.getState().addContainer(placed);
+  return { block, c: placed };
+}
+
 function Fleet({ graph, find, blocks }: {
   graph: RoadGraph;
   find: (ctrNo: string) => Dest | null;
@@ -336,44 +448,35 @@ function Fleet({ graph, find, blocks }: {
   // pesan, lalu database. Yang terakhir async — truk sementara itu berjalan
   // ke area tunggu.
   const resolve = async (trip: Trip): Promise<Dest | null> => {
+    // Kontainer yang masih di lapangan dipakai di tempatnya SEKARANG, walau
+    // history mencatat slot lain: memindahkannya meninggalkan lubang di bawah
+    // kontainer lain (terukur: KKLU8723421 melayang). History untuk yang sudah keluar.
     const local = findRef.current(trip.ctrNo);
     if (local) return local;
+    const hist = historyForReplay(trip, graphRef.current, blocksRef.current);
+    if (hist) return hist;
     if (trip.position) {
       const block = blocksRef.current.find((b) => b.id === trip.position!.block);
       if (block) {
-        const bay = Math.max(0, (trip.position.slot - 1) / 2);
-        const c: YardContainer = {
-          no: trip.ctrNo,
-          size: 20,
-          type: 'gp',
-          status: 'empty',
-          line: 'LAIN',
-          block: block.id,
-          bay,
+        const c = placeholderContainer(trip.ctrNo, block.id, {
+          bay: Math.max(0, (trip.position.slot - 1) / 2),
           row: Math.max(0, trip.position.row - 1),
           tier: Math.max(1, trip.position.tier),
-          weightKg: 0,
-          vessel: '—',
-          inDate: new Date().toISOString().slice(0, 10),
-          filled: false,
-          damaged: false,
-          typeCode: '',
-          isoCode: '',
-          reefer: false,
-          dangerous: false,
-        };
+        });
         return { block, c };
       }
     }
+    let found: Dest | null = null;
     try {
       const c = await fetchContainer(trip.ctrNo);
-      if (!c) return null;
-      const block = blocksRef.current.find((b) => b.id === c.block);
-      return block ? { block, c } : null;
+      const block = c ? blocksRef.current.find((b) => b.id === c.block) : undefined;
+      if (c && block) found = { block, c };
     } catch {
-      return null;
+      // jatuh ke perkiraan di bawah (putar ulang) atau batal
     }
+    return found ?? guessForReplay(trip, graphRef.current, blocksRef.current, replayReserved);
   };
+
 
   const routeInto = (m: Mover, from: Pt | null, dest: Dest): string | null => {
     const g = graphRef.current;
@@ -393,7 +496,13 @@ function Fleet({ graph, find, blocks }: {
         }
       }
     }
-    const stop = stopFor(g, dest.block, dest.c.bay, dest.c.size);
+    // Dilayani reach stacker (KODE_ALAT RS/SL/FL… dan depo punya RS): truk
+    // berhenti beberapa bay bergeser, supaya depan tumpukan di sisi lajur
+    // kosong untuk RS — RS lalu berbalik dan menaruh/mengambil di dek truk.
+    const equip = useTraffic.getState().trips[m.id]?.equipment;
+    const hasRs = !!useEditor.getState().layout?.equipment.some((e) => e.kind === 'reachStacker');
+    const rsBay = hasRs && wantsMobile(equip) ? rsTruckBay(dest.block, dest.c.bay, dest.c.size) : null;
+    const stop = (rsBay !== null ? stopFor(g, dest.block, rsBay, dest.c.size) : null) ?? stopFor(g, dest.block, dest.c.bay, dest.c.size);
     if (!stop) {
       return dest.block.ownRoad === false
         ? `block ${dest.block.id}: no road tile in the aisle near slot ${dest.c.bay * 2 + 1}`
@@ -441,7 +550,11 @@ function Fleet({ graph, find, blocks }: {
   // --- dari perjalanan ke truk ----------------------------------------------
   useEffect(() => {
     const sync = () => {
-      const { trips, skip } = useTraffic.getState();
+      const { trips, skip, dayClock } = useTraffic.getState();
+      if (!dayClock) {
+        replayReserved.clear();
+        replayClaims.clear();
+      }
       for (const id of [...movers.current.keys()]) {
         if (!trips[id]) {
           movers.current.delete(id);
@@ -477,12 +590,23 @@ function Fleet({ graph, find, blocks }: {
         z: gate.outside.z,
         ry: 0,
         held: 0,
+        paused: false,
+        blockedBy: null,
+        outside: true,
       };
       // Dipasang DULU supaya sinkronisasi berikutnya tidak membuat truk kedua
       // untuk perjalanan yang sama selagi tujuannya masih dicari.
       movers.current.set(trip.id, m);
 
-      const dest = findRef.current(trip.ctrNo) ?? (trip.position ? await resolve(trip) : null);
+      // Putar ulang: slot asli HISTORY_CONTAINER sudah diketahui sejak gate in
+      // (seperti pesan yang membawa posisi) — truk langsung ke bloknya. Ambil
+      // (D) tanpa history: kontainernya mestinya sudah di tumpukan sejak gate
+      // in — kalau sekarang tidak ada, langsung ke slot perkiraan.
+      const dest =
+        findRef.current(trip.ctrNo) ??
+        historyForReplay(trip, g, blocksRef.current) ??
+        (trip.position ? await resolve(trip) : null) ??
+        (trip.flow === 'D' ? guessForReplay(trip, g, blocksRef.current, replayReserved) : null);
       if (dest) {
         const err = routeInto(m, null, dest);
         if (err) {
@@ -497,7 +621,8 @@ function Fleet({ graph, find, blocks }: {
         movers.current.delete(trip.id);
         return 'no road inside the gate to wait on';
       }
-      m.route = lane(hold.pts, false, false);
+      // Berhenti di bagian jalan yang lurus, bukan di tengah tikungan.
+      m.route = trimToStraight(lane(hold.pts, false, false));
       m.phase = 'in';
       armGatePause(m, gate);
       setTruckRoute(m.id, m.route.pts);
@@ -516,8 +641,11 @@ function Fleet({ graph, find, blocks }: {
   const one = useMemo(() => new THREE.Vector3(1, 1, 1), []);
   const lamp = useMemo(() => new THREE.Matrix4(), []);
   const sig = useMemo(() => new THREE.Matrix4(), []);
-  /** Tengah muatan di atas chassis, lokal truk (lihat createChassisLoadGeometry). */
-  const loadAt = useMemo(() => new THREE.Matrix4().makeTranslation(1.3 - BOX.len40 / 2, 1.45 + BOX.height / 2, 0), []);
+  /** Tengah muatan di atas chassis, lokal truk: 40ft memenuhi chassis, 20ft di depan (lihat loadBehind). */
+  const loadAt = useMemo(() => {
+    const at = (size: number) => new THREE.Matrix4().makeTranslation(-loadBehind(size), 1.45 + BOX.height / 2, 0);
+    return { 20: at(20), 40: at(40) };
+  }, []);
   const cm = useMemo(() => new THREE.Matrix4(), []);
   const signalRef = useRef<THREE.InstancedMesh>(null);
   const brakeRef = useRef<THREE.InstancedMesh>(null);
@@ -592,6 +720,22 @@ function Fleet({ graph, find, blocks }: {
         setTruckRoute(m.id, m.route.pts);
       }
 
+      if (m.outside) {
+        const room = TRUCK_FRONT + TRUCK_REAR + QUEUE_GAP;
+        let clear = true;
+        for (const o of movers.current.values()) {
+          if (o !== m && !o.outside && Math.hypot(o.x - m.x, o.z - m.z) < room) {
+            clear = false;
+            break;
+          }
+        }
+        if (!clear) {
+          moving = true; // terus diperiksa tiap frame
+          continue;
+        }
+        m.outside = false;
+      }
+
       if (m.phase === 'in' || m.phase === 'out') {
         moving = true;
         const step = dt * speed;
@@ -607,22 +751,38 @@ function Fleet({ graph, find, blocks }: {
         if (m.pauseAt !== null) {
           target = Math.min(target, Math.sqrt(2 * BRAKE * Math.max(0, m.pauseAt - m.s)));
         }
-        const blocked = m.held < MAX_HOLD && blockedAhead(m, movers.current.values());
-        if (blocked) {
-          target = 0;
-          m.held += step;
+        // Antre: melambat dan berhenti QUEUE_GAP di belakang ekor truk di
+        // jalurnya. Dua truk yang saling menunggu: yang lebih jauh di rutenya
+        // jalan duluan, dan pengaman MAX_HOLD melepas sisanya.
+        let near = leaderAhead(m, movers.current.values());
+        if (near && near.o.blockedBy === m && (m.s > near.o.s || (m.s === near.o.s && m.id < near.o.id))) near = null;
+        // Menunggu di bagian jalan yang lurus, bukan melintang di tikungan.
+        if (near && near.gap > 0) near = { o: near.o, gap: straightGap(m.route, m.s, near.gap) };
+        const leaderStands = !!near && standing(near.o);
+        const yieldTo = !!near && (leaderStands || m.held < MAX_HOLD);
+        if (near && yieldTo) target = Math.min(target, Math.sqrt(2 * BRAKE * Math.max(0, near.gap - 0.5)));
+        if (near && near.gap < 1) {
+          // MAX_HOLD menghitung waktu menunggu truk yang BERJALAN saja. Menunggu
+          // truk yang berhenti tidak ikut dihitung — kalau ikut, begitu truk di
+          // depan mulai jalan pelan, yang di belakang langsung menembusnya.
+          m.held = leaderStands ? 0 : m.held + step;
+          m.blockedBy = yieldTo ? near.o : null;
         } else {
-          m.held = 0;
+          if (!near) m.held = 0;
+          m.blockedBy = null;
         }
         const prev = m.v;
         m.v += Math.max(-BRAKE * step, Math.min(ACCEL * step, target - m.v));
         m.v = Math.max(0, m.v);
         m.braking = m.v < prev - 1e-4 || (m.v < 0.3 && target < 0.3);
-        m.s += m.v * step;
+        const advance = m.v * step;
+        m.s += near && yieldTo ? Math.min(advance, Math.max(0, near.gap)) : advance;
         // Timbangan: tahan di titiknya selama GATE_PAUSE.
+        m.paused = false;
         if (m.pauseAt !== null && m.s >= m.pauseAt - 0.6) {
           m.s = Math.min(m.s, m.pauseAt);
           if (m.v < 0.6) {
+            m.paused = true;
             m.v = 0;
             m.pauseLeft -= step;
             if (m.pauseLeft <= 0) m.pauseAt = null;
@@ -688,7 +848,7 @@ function Fleet({ graph, find, blocks }: {
         const g = cargoRefs.current.get(m.id);
         if (g) {
           g.matrixAutoUpdate = false;
-          g.matrix.copy(cm.multiplyMatrices(m4, loadAt));
+          g.matrix.copy(cm.multiplyMatrices(m4, c.size === 40 ? loadAt[40] : loadAt[20]));
           g.matrixWorldNeedsUpdate = true;
         }
       }
@@ -836,6 +996,7 @@ export function Traffic() {
   const roads = useEditor((s) => s.layout?.roads);
   const equipment = useEditor((s) => s.layout?.equipment);
   const showNetwork = useTraffic((s) => s.showNetwork);
+  const replayingDay = useTraffic((s) => !!s.dayClock);
   const setDiag = useTraffic((s) => s.setDiag);
 
   const graph = useMemo(() => {
@@ -875,9 +1036,13 @@ export function Traffic() {
       <GateBarriers graph={graph} />
       <RouteTrail />
       <Suspense fallback={null}>
-        {/* Terminal: truk gate tidak dijalankan di lapangan (siklus truk
-            terminal ada di modul dermaga, PortTraffic). */}
-        {data.meta.site?.type !== 'terminal' && <Fleet graph={graph} find={find} blocks={data.blocks} />}
+        {/* Terminal: truk gate biasa tidak dijalankan di lapangan (siklus truk
+            terminal ada di modul dermaga, PortTraffic) — KECUALI saat memutar
+            ulang satu tanggal: truk gate tanggal itu digambar dan dilayani
+            alat lapangan, sama seperti di depo. */}
+        {(data.meta.site?.type !== 'terminal' || replayingDay) && (
+          <Fleet graph={graph} find={find} blocks={data.blocks} />
+        )}
       </Suspense>
     </>
   );
